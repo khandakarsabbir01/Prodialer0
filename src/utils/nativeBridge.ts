@@ -111,6 +111,10 @@ interface NativePluginApi {
     previewMs?: number;
   }) => Promise<{ playing: boolean }>;
   stopRingtone: () => Promise<{ stopped: boolean }>;
+  placeSipCall: (payload: {
+    number: string;
+    domain?: string;
+  }) => Promise<{ launched: boolean; mode?: string; noHandler?: boolean; error?: string }>;
 }
 
 declare global {
@@ -440,5 +444,19 @@ export async function nativeStopRingtone(): Promise<void> {
     await plugin.stopRingtone();
   } catch {
     // Ignore errors
+  }
+}
+
+export async function nativePlaceSipCall(
+  number: string,
+  domain?: string
+): Promise<{ launched: boolean; noHandler?: boolean }> {
+  const plugin = getNativePlugin();
+  if (!plugin?.placeSipCall) return { launched: false, noHandler: true };
+  try {
+    const res = await plugin.placeSipCall({ number, domain: domain || '' });
+    return { launched: Boolean(res.launched), noHandler: Boolean(res.noHandler) };
+  } catch {
+    return { launched: false, noHandler: true };
   }
 }

@@ -101,6 +101,7 @@ export function DialerView({
   const [searchQuery, setSearchQuery] = useState('');
   const [clipboardText, setClipboardText] = useState<string>('');
   const [showSimPicker, setShowSimPicker] = useState(false);
+  const [showSipPicker, setShowSipPicker] = useState(false);
   const [showSimDropdown, setShowSimDropdown] = useState(false);
   const [rememberDefaultSim, setRememberDefaultSim] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -165,18 +166,22 @@ export function DialerView({
     [enabledSips]
   );
 
+  const outgoingSips = useMemo(
+    () => enabledSips.filter((s) => s.callMode !== 'incoming_only'),
+    [enabledSips]
+  );
+
   const preferredSip = useMemo(() => {
-    const outgoingCapable = enabledSips.filter((s) => s.callMode !== 'incoming_only');
-    const defReg = outgoingCapable.find(
+    const defReg = outgoingSips.find(
       (s) => s.id === defaultSipId && s.status === 'registered'
     );
     if (defReg) return defReg;
     return (
-      outgoingCapable.find((s) => s.status === 'registered') ??
-      outgoingCapable[0] ??
+      outgoingSips.find((s) => s.status === 'registered') ??
+      outgoingSips[0] ??
       null
     );
-  }, [enabledSips, defaultSipId]);
+  }, [outgoingSips, defaultSipId]);
 
   const matchingContacts = useMemo(() => {
     const q = (dialNumber || searchQuery).trim();
@@ -391,12 +396,17 @@ export function DialerView({
       }
       return;
     }
-    if (!preferredSip) {
+    if (outgoingSips.length === 0) {
       onOpenSipSettings();
       return;
     }
-    onSelectAccount(preferredSip.id);
-    onPlaceCall(target, preferredSip.id, exactContactMatch);
+    if (outgoingSips.length > 1) {
+      setShowSipPicker(true);
+      return;
+    }
+    const chosen = preferredSip ?? outgoingSips[0];
+    onSelectAccount(chosen.id);
+    onPlaceCall(target, chosen.id, exactContactMatch);
   };
 
   const currentSimLabel =
@@ -894,6 +904,84 @@ export function DialerView({
                 Set as default SIM for future calls
               </span>
             </label>
+          </div>
+        </div>
+      )}
+
+      {/* SIP Account Picker Sheet */}
+      {showSipPicker && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Choose SIP account to call"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] p-5 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9]">
+                  Choose SIP account
+                </h3>
+                <p className="text-xs font-mono text-[#52647D] dark:text-[#94A3B8]">
+                  {dialNumber}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSipPicker(false)}
+                className="w-9 h-9 rounded-full flex items-center justify-center text-[#52647D] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2 max-h-[55vh] overflow-y-auto">
+              {outgoingSips.map((sip) => {
+                const isOnline = sip.status === 'registered';
+                const isDown = sip.status === 'failed';
+                return (
+                  <button
+                    key={sip.id}
+                    type="button"
+                    onClick={() => {
+                      setShowSipPicker(false);
+                      onSelectAccount(sip.id);
+                      onPlaceCall(dialNumber.trim(), sip.id, exactContactMatch);
+                    }}
+                    className="w-full px-4 py-3 rounded-2xl bg-[#F4F7FB] dark:bg-[#111D33] border border-[#D8E2EE] dark:border-[#1E2E4A] hover:border-[var(--pd-accent)] flex items-center justify-between gap-3 text-left transition-colors"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-full text-white flex items-center justify-center shrink-0 ${
+                          isOnline ? 'bg-emerald-600' : isDown ? 'bg-rose-600' : 'bg-[var(--pd-accent)]'
+                        }`}
+                      >
+                        <Wifi className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-[#0B1526] dark:text-[#F1F5F9] truncate">
+                          {sip.name}
+                        </div>
+                        <div className="text-xs font-mono text-[#52647D] dark:text-[#94A3B8] truncate">
+                          {sip.username}@{sip.domain}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[11px] font-semibold shrink-0 ${
+                        isOnline
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : isDown
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-[#64748B] dark:text-[#94A3B8]'
+                      }`}
+                    >
+                      {isOnline ? 'Online' : isDown ? 'Down' : 'Offline'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}

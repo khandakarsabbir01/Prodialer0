@@ -82,6 +82,7 @@ import {
   nativeOpenOverlayAndLockScreenSettings,
   nativePickSystemRingtone,
   nativePlaceCall,
+  nativePlaceSipCall,
   nativePlayRingtone,
   nativeRequestBatteryOptimization,
   nativeRequestPermissions,
@@ -511,7 +512,7 @@ export default function App() {
   );
 
   const resolveSipFailover = useCallback(
-    (overrideFailedId?: string) => {
+    (overrideFailedId?: string, direction: 'incoming' | 'outgoing' = 'incoming') => {
       const orderedIds = Array.from(
         new Set(
           routingRules.autoFailover
@@ -528,11 +529,15 @@ export default function App() {
         const acc = sipAccounts.find((a) => a.id === id);
         if (!acc) continue;
         path.push(acc.shortLabel);
+        const modeOk =
+          direction === 'outgoing'
+            ? acc.callMode !== 'incoming_only'
+            : acc.callMode !== 'outgoing_only';
         const isOnline =
           id !== overrideFailedId &&
           acc.enabled &&
           acc.status === 'registered' &&
-          acc.callMode !== 'outgoing_only';
+          modeOk;
         if (isOnline) {
           return { account: acc, path };
         }
@@ -586,10 +591,10 @@ export default function App() {
       let finalAccount = meta;
       let failoverPath: string[] | undefined;
 
-      if (sipAcc && sipAcc.status !== 'registered') {
-        if (routingRules.autoFailover) {
-          const fallback = resolveSipFailover(sipAcc.id);
-          if (fallback.account && fallback.account.callMode !== 'incoming_only') {
+      if (sipAcc) {
+        if (sipAcc.status !== 'registered' && routingRules.autoFailover) {
+          const fallback = resolveSipFailover(sipAcc.id, 'outgoing');
+          if (fallback.account) {
             finalAccount = {
               id: fallback.account.id,
               label: fallback.account.shortLabel,
@@ -601,13 +606,29 @@ export default function App() {
               `${sipAcc.shortLabel} unavailable. Routing via ${fallback.account.shortLabel}.`,
               'warning'
             );
-          } else {
-            pushToast(`${sipAcc.shortLabel} server is down or offline.`, 'error');
-            return;
           }
-        } else {
-          pushToast(`${sipAcc.shortLabel} server is down or offline.`, 'error');
-          return;
+        }
+
+        // On Android APK, try handing off to a native SIP/VoIP handler app first
+        if (isNativeAndroid()) {
+          const activeSip = sipAccounts.find((s) => s.id === finalAccount.id) ?? sipAcc;
+          void nativePlaceSipCall(clean, activeSip.domain).then((res) => {
+            if (res.launched) {
+              pushToast(`Handing SIP call to ${activeSip.name}...`, 'info');
+            } else {
+              pushToast(
+                settings.language === 'bn'
+                  ? 'সরাসরি SIP ভয়েস কলের জন্য ফোনে কোনো SIP অ্যাপ (যেমন Linphone/Zoiper) পাওয়া যায়নি — বিল্ট-ইন SIP অডিও ইঞ্জিন ছাড়া প্রিভিউ স্ক্রিন দেখানো হচ্ছে।'
+                  : 'No native SIP voice app found on phone (e.g. Linphone/Zoiper). Showing call screen preview.',
+                'warning'
+              );
+            }
+          });
+        } else if (sipAcc.status !== 'registered') {
+          pushToast(
+            `${sipAcc.name} server not verified yet (${sipAcc.lastError || 'Offline'}).`,
+            'warning'
+          );
         }
       }
 
@@ -645,7 +666,7 @@ export default function App() {
         );
       }, 1600);
     },
-    [contacts, getAccountMeta, pushToast, resolveSipFailover, routingRules.autoFailover, settings.defaultSimId, simAccounts, sipAccounts]
+    [contacts, getAccountMeta, pushToast, resolveSipFailover, routingRules.autoFailover, settings.defaultSimId, settings.language, simAccounts, sipAccounts]
   );
 
   const handleSimulateIncoming = useCallback(
@@ -1594,6 +1615,7 @@ export default function App() {
               pushToast('Call history cleared.', 'info');
             }}
             onRefreshHistory={nativeApp ? () => void handleRequestNativePermissions() : undefined}
+            onOpenSipSettings={() => setActiveView('settings')}
           />
         )}
 

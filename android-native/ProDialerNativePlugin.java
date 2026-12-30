@@ -998,6 +998,7 @@ public class ProDialerNativePlugin extends Plugin {
             + "To: <sip:" + safeDomain + ">\r\n"
             + "Call-ID: " + callId + "\r\n"
             + "CSeq: 1 OPTIONS\r\n"
+            + "Contact: <sip:" + safeUser + "@" + ip + ":5060;transport=" + transport.toLowerCase(Locale.US) + ">\r\n"
             + "User-Agent: ProDialer-Android/1.0\r\n"
             + "Accept: application/sdp\r\n"
             + "Content-Length: 0\r\n\r\n";
@@ -1451,5 +1452,78 @@ public class ProDialerNativePlugin extends Plugin {
             res.put("stopped", true);
             call.resolve(res);
         });
+    }
+
+    @PluginMethod
+    public void placeSipCall(PluginCall call) {
+        String rawNumber = call.getString("number", "").trim();
+        String domain = call.getString("domain", "").trim();
+        Context ctx = getContext();
+
+        if (ctx == null || rawNumber.isEmpty()) {
+            JSObject res = new JSObject();
+            res.put("launched", false);
+            res.put("error", "Missing phone number");
+            call.resolve(res);
+            return;
+        }
+
+        String target = rawNumber.contains("@") || domain.isEmpty()
+            ? rawNumber
+            : rawNumber + "@" + domain;
+        Uri sipUri = Uri.parse("sip:" + Uri.encode(target, "@.+:-_"));
+
+        try {
+            if (hasPerm(Manifest.permission.CALL_PHONE)) {
+                try {
+                    Intent callIntent = new Intent(Intent.ACTION_CALL, sipUri);
+                    callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(callIntent);
+                    JSObject res = new JSObject();
+                    res.put("launched", true);
+                    res.put("mode", "sip_call");
+                    call.resolve(res);
+                    return;
+                } catch (android.content.ActivityNotFoundException | SecurityException ignored) {
+                    // Fall through to ACTION_DIAL / ACTION_VIEW
+                }
+            }
+
+            try {
+                Intent dialIntent = new Intent(Intent.ACTION_DIAL, sipUri);
+                dialIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(dialIntent);
+                JSObject res = new JSObject();
+                res.put("launched", true);
+                res.put("mode", "sip_dial");
+                call.resolve(res);
+                return;
+            } catch (android.content.ActivityNotFoundException ignored) {
+                // Fall through to ACTION_VIEW
+            }
+
+            try {
+                Intent viewIntent = new Intent(Intent.ACTION_VIEW, sipUri);
+                viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(viewIntent);
+                JSObject res = new JSObject();
+                res.put("launched", true);
+                res.put("mode", "sip_view");
+                call.resolve(res);
+                return;
+            } catch (android.content.ActivityNotFoundException ignored) {
+                // No SIP handler installed
+            }
+
+            JSObject res = new JSObject();
+            res.put("launched", false);
+            res.put("noHandler", true);
+            call.resolve(res);
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("launched", false);
+            res.put("error", e.getMessage());
+            call.resolve(res);
+        }
     }
 }
