@@ -102,6 +102,7 @@ export function DialerView({
   const [clipboardText, setClipboardText] = useState<string>('');
   const [showSimPicker, setShowSimPicker] = useState(false);
   const [showSimDropdown, setShowSimDropdown] = useState(false);
+  const [rememberDefaultSim, setRememberDefaultSim] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const dialNumberRef = useRef<string>(dialNumber);
   dialNumberRef.current = dialNumber;
@@ -144,16 +145,38 @@ export function DialerView({
 
   const enabledSims = useMemo(() => simAccounts.filter((s) => s.enabled), [simAccounts]);
 
+  const enabledSips = useMemo(() => sipAccounts.filter((s) => s.enabled), [sipAccounts]);
+
   const registeredSipCount = useMemo(
-    () => sipAccounts.filter((s) => s.status === 'registered').length,
-    [sipAccounts]
+    () => enabledSips.filter((s) => s.status === 'registered').length,
+    [enabledSips]
+  );
+
+  const downSipCount = useMemo(
+    () => enabledSips.filter((s) => s.status === 'failed').length,
+    [enabledSips]
+  );
+
+  const checkingSipCount = useMemo(
+    () =>
+      enabledSips.filter(
+        (s) => s.status === 'connecting' || s.status === 'registering'
+      ).length,
+    [enabledSips]
   );
 
   const preferredSip = useMemo(() => {
-    const defReg = sipAccounts.find((s) => s.id === defaultSipId && s.status === 'registered');
+    const outgoingCapable = enabledSips.filter((s) => s.callMode !== 'incoming_only');
+    const defReg = outgoingCapable.find(
+      (s) => s.id === defaultSipId && s.status === 'registered'
+    );
     if (defReg) return defReg;
-    return sipAccounts.find((s) => s.status === 'registered') ?? sipAccounts[0] ?? null;
-  }, [sipAccounts, defaultSipId]);
+    return (
+      outgoingCapable.find((s) => s.status === 'registered') ??
+      outgoingCapable[0] ??
+      null
+    );
+  }, [enabledSips, defaultSipId]);
 
   const matchingContacts = useMemo(() => {
     const q = (dialNumber || searchQuery).trim();
@@ -350,6 +373,7 @@ export function DialerView({
     }
 
     if (defaultSimId === 'ask' && enabledSims.length > 1) {
+      setRememberDefaultSim(false);
       setShowSimPicker(true);
       return;
     }
@@ -525,15 +549,27 @@ export function DialerView({
             type="button"
             onClick={onOpenSipSettings}
             className={`inline-flex items-center gap-1.5 px-3.5 h-7 rounded-full text-[11px] font-semibold transition-colors ${
-              registeredSipCount > 0
+              registeredSipCount > 0 && downSipCount === 0
                 ? 'bg-[#EAF7F0] dark:bg-[#0B291D] text-[#15803D] dark:text-[#4ADE80]'
+                : registeredSipCount > 0 && downSipCount > 0
+                ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                : downSipCount > 0
+                ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400'
+                : checkingSipCount > 0
+                ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
                 : 'bg-[#F1F5F9] dark:bg-[#111D33] text-[#52647D] dark:text-[#94A3B8]'
             }`}
           >
             <Wifi className="w-3.5 h-3.5" />
             <span>
-              {registeredSipCount > 0
-                ? `SIP Registered (${registeredSipCount})`
+              {registeredSipCount > 0 && downSipCount > 0
+                ? `SIP Online (${registeredSipCount}) · ${downSipCount} Down`
+                : registeredSipCount > 0
+                ? `SIP Online (${registeredSipCount})`
+                : downSipCount > 0
+                ? `SIP Server Down (${downSipCount})`
+                : checkingSipCount > 0
+                ? 'Checking SIP...'
                 : 'SIP Offline · Tap to setup'}
             </span>
           </button>
@@ -821,6 +857,9 @@ export function DialerView({
                   key={sim.id}
                   type="button"
                   onClick={() => {
+                    if (rememberDefaultSim) {
+                      onUpdateDefaultSim(sim.id);
+                    }
                     setShowSimPicker(false);
                     onSelectAccount(sim.id);
                     onPlaceCall(dialNumber.trim(), sim.id, exactContactMatch);
@@ -843,6 +882,18 @@ export function DialerView({
                 </button>
               ))}
             </div>
+
+            <label className="flex items-center gap-2.5 pt-1 px-1 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberDefaultSim}
+                onChange={(e) => setRememberDefaultSim(e.target.checked)}
+                className="w-4 h-4 accent-[var(--pd-accent)] rounded"
+              />
+              <span className="text-xs font-medium text-[#52647D] dark:text-[#94A3B8]">
+                Set as default SIM for future calls
+              </span>
+            </label>
           </div>
         </div>
       )}

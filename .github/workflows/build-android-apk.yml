@@ -38,6 +38,12 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Cache Android debug keystore (keeps update signature consistent)
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: prodialer-debug-keystore-v1
+
       - name: Verify preinstalled Android SDK
         run: |
           ANDROID_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -70,32 +76,92 @@ jobs:
           mkdir -p "$JAVA_DIR"
           cp android-native/MainActivity.java "$JAVA_DIR/MainActivity.java"
           cp android-native/ProDialerNativePlugin.java "$JAVA_DIR/ProDialerNativePlugin.java"
+          cp android-native/ProDialerInCallService.java "$JAVA_DIR/ProDialerInCallService.java"
           ls -la "$JAVA_DIR"
 
-      - name: Configure ProDialer icons and Android permissions
+      - name: Configure ProDialer icons, version, and Android permissions
+        env:
+          BUILD_NUM: ${{ github.run_number }}
         run: |
           set -euo pipefail
 
-          # Apply ProDialer launcher icons if ImageMagick is available
+          # Auto-bump versionCode and versionName so every build is a clean upgrade
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          build_num = os.environ.get("BUILD_NUM", "1").strip() or "1"
+          gradle_path = Path("android/app/build.gradle")
+          gtext = gradle_path.read_text(encoding="utf-8")
+          gtext = re.sub(r'versionCode\s+\d+', f'versionCode {build_num}', gtext, count=1)
+          gtext = re.sub(r'versionName\s+"[^"]*"', f'versionName "1.0.{build_num}"', gtext, count=1)
+          gradle_path.write_text(gtext, encoding="utf-8")
+          print(f"Updated versionCode={build_num}, versionName=1.0.{build_num}")
+          PY
+
+          # Apply ProDialer legacy + Android 8+ adaptive launcher icons
           if [ -f "public/pwa-512x512.png" ]; then
-            sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick >/dev/null 2>&1 || true
-            if command -v convert >/dev/null 2>&1; then
-              declare -A SIZES=(
-                ["mipmap-mdpi"]=48
-                ["mipmap-hdpi"]=72
-                ["mipmap-xhdpi"]=96
-                ["mipmap-xxhdpi"]=144
-                ["mipmap-xxxhdpi"]=192
-              )
-              for dir in "${!SIZES[@]}"; do
-                target="android/app/src/main/res/$dir"
-                if [ -d "$target" ]; then
-                  size="${SIZES[$dir]}"
-                  convert public/pwa-512x512.png -resize "${size}x${size}!" "$target/ic_launcher.png"
-                  convert public/pwa-512x512.png -resize "${size}x${size}!" "$target/ic_launcher_round.png"
-                fi
-              done
+            if ! command -v convert >/dev/null 2>&1; then
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq imagemagick
             fi
+
+            # Remove default Capacitor launcher XML/WebP icons so Android never falls back to the blue X
+            rm -f android/app/src/main/res/drawable/ic_launcher*.xml
+            rm -f android/app/src/main/res/drawable-v24/ic_launcher*.xml
+            rm -f android/app/src/main/res/mipmap-*/ic_launcher*.webp
+            rm -f android/app/src/main/res/mipmap-anydpi-v26/ic_launcher*.xml
+
+            declare -A LEGACY_SIZES=(
+              ["mipmap-mdpi"]=48
+              ["mipmap-hdpi"]=72
+              ["mipmap-xhdpi"]=96
+              ["mipmap-xxhdpi"]=144
+              ["mipmap-xxxhdpi"]=192
+            )
+            declare -A FG_SIZES=(
+              ["mipmap-mdpi"]=108
+              ["mipmap-hdpi"]=162
+              ["mipmap-xhdpi"]=216
+              ["mipmap-xxhdpi"]=324
+              ["mipmap-xxxhdpi"]=432
+            )
+
+            for dir in "${!LEGACY_SIZES[@]}"; do
+              target="android/app/src/main/res/$dir"
+              mkdir -p "$target"
+              lsize="${LEGACY_SIZES[$dir]}"
+              fsize="${FG_SIZES[$dir]}"
+              # Fit full icon into legacy launcher and round icon
+              convert public/pwa-512x512.png -resize "${lsize}x${lsize}!" "$target/ic_launcher.png"
+              convert public/pwa-512x512.png -resize "${lsize}x${lsize}!" "$target/ic_launcher_round.png"
+              # Fit adaptive foreground cleanly inside the Android 8+ safe zone
+              inner=$(( fsize * 84 / 100 ))
+              convert -size "${fsize}x${fsize}" xc:'#0E2F8A' \
+                \( public/pwa-512x512.png -resize "${inner}x${inner}!" \) \
+                -gravity center -composite \
+                "$target/ic_launcher_foreground.png"
+            done
+
+            mkdir -p android/app/src/main/res/values
+            cat > android/app/src/main/res/values/ic_launcher_background.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#0E2F8A</color>
+          </resources>
+          XML
+
+            mkdir -p android/app/src/main/res/mipmap-anydpi-v26
+            cat > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background" />
+              <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+          </adaptive-icon>
+          XML
+            cp android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+
+            ls -la android/app/src/main/res/mipmap-xxxhdpi/
           fi
 
           # Add telephony, contacts, call log, SMS, audio, package queries, and tel: link support
@@ -127,6 +193,8 @@ jobs:
               "android.permission.FOREGROUND_SERVICE",
               "android.permission.RECEIVE_BOOT_COMPLETED",
               "android.permission.BLUETOOTH_CONNECT",
+              "android.permission.MANAGE_OWN_CALLS",
+              "android.permission.ANSWER_PHONE_CALLS",
           ]
 
           insert_lines = []
@@ -149,7 +217,12 @@ jobs:
                   1,
               )
 
+          # Bare ACTION_DIAL (without <data>) is strictly required by Android RoleManager.ROLE_DIALER
           tel_filter = """
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.DIAL" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -160,10 +233,30 @@ jobs:
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="tel" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.CALL_BUTTON" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>"""
 
-          if 'android:scheme="tel"' not in text and "</activity>" in text:
+          if '<action android:name="android.intent.action.CALL_BUTTON"' not in text and "</activity>" in text:
               text = text.replace("</activity>", tel_filter + "\n        </activity>", 1)
+
+          incall_service = """
+              <service
+                  android:name=".ProDialerInCallService"
+                  android:permission="android.permission.BIND_INCALL_SERVICE"
+                  android:exported="true">
+                  <meta-data
+                      android:name="android.telecom.IN_CALL_SERVICE_UI"
+                      android:value="true" />
+                  <intent-filter>
+                      <action android:name="android.telecom.InCallService" />
+                  </intent-filter>
+              </service>"""
+
+          if "ProDialerInCallService" not in text and "</application>" in text:
+              text = text.replace("</application>", incall_service + "\n    </application>", 1)
 
           manifest_path.write_text(text, encoding="utf-8")
           PY

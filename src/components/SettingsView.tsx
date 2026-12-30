@@ -36,6 +36,7 @@ import type {
   SimAccount,
   SipAccount,
   SipAudioSecurity,
+  SipCallMode,
   SpeedDialMap,
   ThemeMode,
 } from '../types/prodialer';
@@ -91,7 +92,11 @@ interface SettingsViewProps {
   onToggleEnableSip: (id: string) => void;
   onRegisterSip: (id: string) => void;
   onUnregisterSip: (id: string) => void;
+  onCheckAllSips?: () => void;
   onOpenBatterySetup?: () => void;
+  onOpenDefaultDialer?: () => void;
+  onPickRingtone?: () => void;
+  onPreviewRingtone?: () => void;
 }
 
 const ACCENT_OPTIONS: { id: AccentTheme; label: string; swatch: string }[] = [
@@ -148,7 +153,11 @@ export function SettingsView({
   onToggleEnableSip,
   onRegisterSip,
   onUnregisterSip,
+  onCheckAllSips,
   onOpenBatterySetup,
+  onOpenDefaultDialer,
+  onPickRingtone,
+  onPreviewRingtone,
 }: SettingsViewProps) {
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const vcfInputRef = useRef<HTMLInputElement | null>(null);
@@ -240,6 +249,21 @@ export function SettingsView({
                   className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
                 >
                   Background & Battery Setup
+                </button>
+              )}
+              {onOpenDefaultDialer && (
+                <button
+                  type="button"
+                  onClick={onOpenDefaultDialer}
+                  className={`inline-flex items-center gap-1.5 px-4 h-10 rounded-xl text-xs font-semibold ${
+                    nativePermissions?.isDefaultDialer
+                      ? 'border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-[var(--pd-accent)] hover:bg-[var(--pd-accent-hover)] text-white'
+                  }`}
+                >
+                  {nativePermissions?.isDefaultDialer
+                    ? 'Default Dialer ✓'
+                    : 'Set as Default Dialer'}
                 </button>
               )}
             </div>
@@ -457,23 +481,45 @@ export function SettingsView({
             <div>
               <div className="text-sm font-medium text-[#0B1526] dark:text-[#F1F5F9]">Ringtone</div>
               <div className="text-xs text-[#52647D] dark:text-[#94A3B8]">
-                Preview and choose incoming call alert sound.
+                {settings.ringtone === 'system'
+                  ? `Active: ${settings.customRingtoneName || 'Phone Default'}`
+                  : 'Using built-in ProDialer alert tone.'}
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <select
                 value={settings.ringtone}
                 onChange={(e) => onUpdateSettings({ ringtone: e.target.value as RingtoneId })}
                 className="h-10 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm text-[#0B1526] dark:text-[#F1F5F9]"
               >
+                <option value="system">
+                  {settings.customRingtoneUri
+                    ? `Custom: ${settings.customRingtoneName || 'Phone Tone'}`
+                    : 'Phone Default'}
+                </option>
                 <option value="modern">Modern Chime</option>
                 <option value="classic">Classic Business</option>
                 <option value="pulse">Soft Pulse</option>
                 <option value="digital">Digital Tone</option>
               </select>
+              {isNativeApp && onPickRingtone && (
+                <button
+                  type="button"
+                  onClick={onPickRingtone}
+                  className="inline-flex items-center gap-1.5 px-3 h-10 rounded-xl bg-[var(--pd-accent)] hover:bg-[var(--pd-accent-hover)] text-white text-xs font-semibold whitespace-nowrap"
+                >
+                  Choose Tone
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => playRingtoneBurst(settings.ringtone)}
+                onClick={() => {
+                  if (onPreviewRingtone) {
+                    onPreviewRingtone();
+                  } else {
+                    playRingtoneBurst(settings.ringtone);
+                  }
+                }}
                 className="inline-flex items-center gap-1.5 px-3 h-10 rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-medium text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#EBF1F8] dark:hover:bg-[#111D33] whitespace-nowrap"
               >
                 <Volume2 className="w-3.5 h-3.5" />
@@ -540,10 +586,24 @@ export function SettingsView({
               SIP Accounts
             </h2>
             <p className="text-xs text-[#52647D] dark:text-[#94A3B8] tabular-nums">
-              {sipAccounts.filter((s) => s.status === 'registered').length}/{sipAccounts.length} registered
+              {sipAccounts.filter((s) => s.enabled && s.status === 'registered').length} online
+              {sipAccounts.some((s) => s.enabled && s.status === 'failed')
+                ? ` · ${sipAccounts.filter((s) => s.enabled && s.status === 'failed').length} server down`
+                : ''}{' '}
+              ({sipAccounts.length} total)
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onCheckAllSips && (
+              <button
+                type="button"
+                onClick={onCheckAllSips}
+                className="inline-flex items-center gap-1.5 px-3 h-9 rounded-full border border-[#D8E2EE] dark:border-[#1E2E4A] text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] text-xs font-semibold whitespace-nowrap"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Check All
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -574,6 +634,8 @@ export function SettingsView({
           ) : (
             sipAccounts.map((acc) => {
               const isReg = acc.status === 'registered';
+              const isDown = acc.status === 'failed';
+              const isBusy = acc.status === 'registering' || acc.status === 'connecting';
               return (
                 <div
                   key={acc.id}
@@ -585,6 +647,8 @@ export function SettingsView({
                         className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                           isReg
                             ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                            : isDown
+                            ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400'
                             : 'bg-white dark:bg-[#0C1424] text-[#52647D] dark:text-[#94A3B8]'
                         }`}
                       >
@@ -595,7 +659,7 @@ export function SettingsView({
                           {acc.name}
                         </div>
                         <div className="text-xs font-mono text-[#52647D] dark:text-[#94A3B8] truncate">
-                          {acc.username}@{acc.domain} · {acc.transport}
+                          {acc.username}@{acc.domain} · {acc.transport}:{acc.port}
                         </div>
                       </div>
                     </div>
@@ -609,42 +673,74 @@ export function SettingsView({
                     />
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#D8E2EE] dark:border-[#1E2E4A] text-xs">
-                    <span
-                      className={`font-semibold ${
-                        isReg
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : acc.status === 'failed'
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : 'text-[#52647D] dark:text-[#94A3B8]'
-                      }`}
-                    >
-                      {isReg
-                        ? 'Registered'
-                        : acc.status === 'registering' || acc.status === 'connecting'
-                        ? 'Connecting...'
-                        : acc.status === 'failed'
-                        ? 'Failed'
-                        : 'Unregistered'}
+                  {/* Quick Call Direction Switcher */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-[#52647D] dark:text-[#94A3B8] font-medium">
+                      Call Mode
                     </span>
+                    <select
+                      value={acc.callMode ?? 'both'}
+                      onChange={(e) =>
+                        onUpdateSip({ ...acc, callMode: e.target.value as SipCallMode })
+                      }
+                      aria-label={`Call mode for ${acc.name}`}
+                      className="h-8 px-2.5 rounded-lg bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-semibold text-[#0B1526] dark:text-[#F1F5F9]"
+                    >
+                      <option value="both">Both (Call & Receive)</option>
+                      <option value="incoming_only">Receive Only</option>
+                      <option value="outgoing_only">Call Only</option>
+                    </select>
+                  </div>
 
-                    <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#D8E2EE] dark:border-[#1E2E4A] text-xs">
+                    <div className="min-w-0">
+                      <span
+                        className={`font-semibold ${
+                          isReg
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : isDown
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : isBusy
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-[#52647D] dark:text-[#94A3B8]'
+                        }`}
+                      >
+                        {isReg
+                          ? `Online${acc.latencyMs ? ` · ${acc.latencyMs}ms` : ''}`
+                          : isBusy
+                          ? 'Checking...'
+                          : isDown
+                          ? acc.lastError || 'Server Down'
+                          : 'Offline'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0">
                       {isReg ? (
-                        <button
-                          type="button"
-                          onClick={() => onUnregisterSip(acc.id)}
-                          className="font-semibold text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white"
-                        >
-                          Unregister
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onRegisterSip(acc.id)}
+                            className="font-semibold text-[var(--pd-accent)]"
+                          >
+                            Re-check
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUnregisterSip(acc.id)}
+                            className="font-semibold text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white"
+                          >
+                            Disconnect
+                          </button>
+                        </>
                       ) : (
                         <button
                           type="button"
-                          disabled={!acc.enabled}
+                          disabled={!acc.enabled || isBusy}
                           onClick={() => onRegisterSip(acc.id)}
                           className="font-semibold text-emerald-600 dark:text-emerald-400 disabled:opacity-40"
                         >
-                          Register
+                          {isDown ? 'Retry' : 'Check / Connect'}
                         </button>
                       )}
                       <button

@@ -56,20 +56,20 @@ export function SipView({
 
   const sortedAccounts = [...sipAccounts].sort((a, b) => a.priority - b.priority);
 
-  const renderStatus = (status: SipRegistrationStatus) => {
+  const renderStatus = (status: SipRegistrationStatus, latencyMs?: number | null) => {
     switch (status) {
       case 'registered':
         return (
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
             <CheckCircle2 className="w-3.5 h-3.5" />
-            Registered
+            Online{latencyMs ? ` · ${latencyMs}ms` : ''}
           </span>
         );
       case 'registering':
         return (
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400">
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            Registering
+            Checking
           </span>
         );
       case 'connecting':
@@ -83,14 +83,14 @@ export function SipView({
         return (
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-600 dark:text-rose-400">
             <AlertTriangle className="w-3.5 h-3.5" />
-            Failed
+            Server Down
           </span>
         );
       default:
         return (
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#52647D] dark:text-[#94A3B8]">
             <WifiOff className="w-3.5 h-3.5" />
-            Unregistered
+            Offline
           </span>
         );
     }
@@ -179,7 +179,7 @@ export function SipView({
                         {acc.username}@{acc.domain}
                       </div>
                     </div>
-                    <div className="shrink-0">{renderStatus(acc.status)}</div>
+                    <div className="shrink-0">{renderStatus(acc.status, acc.latencyMs)}</div>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2.5 pt-2 border-t border-[#D8E2EE] dark:border-[#1E2E4A] text-xs">
@@ -196,10 +196,13 @@ export function SipView({
                       </div>
                     </div>
                     <div>
-                      <div className="text-[#52647D] dark:text-[#94A3B8]">Priority</div>
-                      <div className="font-mono tabular-nums text-[#0B1526] dark:text-[#E2E8F0] mt-0.5">
-                        #{acc.priority}
-                        {acc.supportsSms ? ' · SMS' : ''}
+                      <div className="text-[#52647D] dark:text-[#94A3B8]">Mode</div>
+                      <div className="font-semibold text-[#0B1526] dark:text-[#E2E8F0] mt-0.5">
+                        {acc.callMode === 'incoming_only'
+                          ? 'Receive Only'
+                          : acc.callMode === 'outgoing_only'
+                          ? 'Call Only'
+                          : 'Both'}
                       </div>
                     </div>
                     <div>

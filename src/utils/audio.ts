@@ -62,6 +62,7 @@ export function playRingtoneBurst(ringtone: RingtoneId): void {
   if (!ctx) return;
 
   const patterns: Record<RingtoneId, { freqs: number[]; step: number; dur: number; wave: OscillatorType }> = {
+    system: { freqs: [523.25, 659.25, 783.99, 1046.5], step: 0.14, dur: 0.28, wave: 'sine' },
     classic: { freqs: [440, 480], step: 0, dur: 0.45, wave: 'sine' },
     modern: { freqs: [523.25, 659.25, 783.99], step: 0.12, dur: 0.28, wave: 'triangle' },
     pulse: { freqs: [587.33, 440], step: 0.18, dur: 0.22, wave: 'sine' },

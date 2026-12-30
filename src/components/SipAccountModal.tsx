@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
-import type { SipAccount, TransportProtocol } from '../types/prodialer';
+import type { SipAccount, SipCallMode, TransportProtocol } from '../types/prodialer';
 
 export type SipAccountDraft = Omit<
   SipAccount,
@@ -31,6 +31,7 @@ export function SipAccountModal({
   const [port, setPort] = useState('5060');
   const [outboundProxy, setOutboundProxy] = useState('');
   const [transport, setTransport] = useState<TransportProtocol>('UDP');
+  const [callMode, setCallMode] = useState<SipCallMode>('both');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
@@ -49,6 +50,7 @@ export function SipAccountModal({
         editing.serverProxy && editing.serverProxy !== editing.domain ? editing.serverProxy : ''
       );
       setTransport(editing.transport);
+      setCallMode(editing.callMode ?? 'both');
       setPassword(editing.password);
     } else {
       setName('');
@@ -58,6 +60,7 @@ export function SipAccountModal({
       setPort('5060');
       setOutboundProxy('');
       setTransport('UDP');
+      setCallMode('both');
       setPassword('');
     }
   }, [open, editing]);
@@ -102,6 +105,7 @@ export function SipAccountModal({
         serverProxy: proxy,
         port: portNum,
         transport,
+        callMode,
         password,
       });
     } else {
@@ -113,6 +117,7 @@ export function SipAccountModal({
         serverProxy: proxy,
         port: portNum,
         transport,
+        callMode,
         password,
         stunServer: 'stun:stun.l.google.com:19302',
         backupProxy: '',
@@ -227,6 +232,37 @@ export function SipAccountModal({
                   }`}
                 >
                   {proto}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="pt-1 space-y-2">
+          <div className="text-xs font-medium text-[#52647D] dark:text-[#94A3B8] px-1">
+            Call Direction Mode
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                { id: 'both', label: 'Both' },
+                { id: 'incoming_only', label: 'Receive Only' },
+                { id: 'outgoing_only', label: 'Call Only' },
+              ] as { id: SipCallMode; label: string }[]
+            ).map((m) => {
+              const active = callMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setCallMode(m.id)}
+                  className={`h-11 px-1.5 rounded-2xl text-xs font-semibold transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[var(--pd-accent)] text-white shadow-sm'
+                      : 'bg-[#F4F7FB] dark:bg-[#111D33] text-[#334155] dark:text-[#CBD5E1] hover:bg-[#EBF1F8] dark:hover:bg-[#172744]'
+                  }`}
+                >
+                  {m.label}
                 </button>
               );
             })}

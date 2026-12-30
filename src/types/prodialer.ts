@@ -16,6 +16,8 @@ export type TransportProtocol = 'UDP' | 'TCP' | 'TLS';
 export type SipAudioSecurity = 'srtp' | 'legacy' | 'auto';
 export type CallerIdMode = 'saved' | 'history' | 'minimal';
 
+export type SipCallMode = 'both' | 'incoming_only' | 'outgoing_only';
+
 export type SipRegistrationStatus =
   | 'registered'
   | 'registering'
@@ -25,7 +27,7 @@ export type SipRegistrationStatus =
 
 export type CallType = 'incoming' | 'outgoing' | 'missed' | 'rejected';
 
-export type RingtoneId = 'classic' | 'modern' | 'pulse' | 'digital';
+export type RingtoneId = 'system' | 'classic' | 'modern' | 'pulse' | 'digital';
 
 export interface SimAccount {
   id: 'sim-1' | 'sim-2';
@@ -53,6 +55,8 @@ export interface SipAccount {
   enabled: boolean;
   priority: number;
   status: SipRegistrationStatus;
+  callMode?: SipCallMode;
+  latencyMs?: number | null;
   sessionId: string | null;
   lastRegisteredAt: string | null;
   lastError: string | null;
@@ -183,6 +187,8 @@ export interface AppSettings {
   appLockEnabled: boolean;
   appLockPin: string;
   ringtone: RingtoneId;
+  customRingtoneUri?: string;
+  customRingtoneName?: string;
   dtmfTones: boolean;
   incomingCallFullScreen: boolean;
   missedCallNotification: boolean;

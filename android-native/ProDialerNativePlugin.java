@@ -23,6 +23,17 @@ import android.telephony.SmsManager;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.graphics.Color;
+import android.media.AudioAttributes;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.os.Handler;
+import android.os.Looper;
+import androidx.activity.result.ActivityResult;
+import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 
 import com.getcapacitor.JSArray;
@@ -30,10 +41,22 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -42,6 +65,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 
 @CapacitorPlugin(
     name = "ProDialerNative",
@@ -88,6 +116,12 @@ import java.util.TimeZone;
     }
 )
 public class ProDialerNativePlugin extends Plugin {
+    private static final String SIP_CHANNEL_ID = "prodialer_sip_status";
+    private static final int SIP_NOTIFICATION_ID = 1001;
+    private final ExecutorService sipExecutor = Executors.newCachedThreadPool();
+    private Ringtone activeRingtone = null;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable stopRingtoneRunnable = null;
 
     private boolean hasPerm(String permission) {
         Context ctx = getContext();
@@ -928,5 +962,494 @@ public class ProDialerNativePlugin extends Plugin {
         JSObject res = new JSObject();
         res.put("number", number);
         call.resolve(res);
+    }
+
+    @PluginMethod
+    public void setSystemBarsTheme(PluginCall call) {
+        boolean dark = Boolean.TRUE.equals(call.getBoolean("dark", true));
+        String colorHex = call.getString("backgroundColor", dark ? "#0C1424" : "#FFFFFF");
+        int color;
+        try {
+            color = Color.parseColor(colorHex);
+        } catch (Exception e) {
+            color = dark ? Color.parseColor("#0C1424") : Color.WHITE;
+        }
+        final int finalColor = color;
+        Activity activity = getActivity();
+        if (activity instanceof MainActivity) {
+            activity.runOnUiThread(() -> ((MainActivity) activity).applySystemBarAppearance(dark, finalColor));
+        }
+        JSObject res = new JSObject();
+        res.put("applied", true);
+        call.resolve(res);
+    }
+
+    private String buildSipOptionsPacket(String host, int port, String domain, String user, String transport, String localIp) {
+        String safeDomain = (domain == null || domain.trim().isEmpty()) ? host : domain.trim();
+        String safeUser = (user == null || user.trim().isEmpty()) ? "prodialer" : user.trim();
+        String branch = "z9hG4bK" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String callId = UUID.randomUUID().toString().replace("-", "").substring(0, 16) + "@prodialer";
+        String tag = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String ip = (localIp == null || localIp.isEmpty()) ? "0.0.0.0" : localIp;
+        return "OPTIONS sip:" + safeDomain + " SIP/2.0\r\n"
+            + "Via: SIP/2.0/" + transport + " " + ip + ":5060;rport;branch=" + branch + "\r\n"
+            + "Max-Forwards: 70\r\n"
+            + "From: <sip:" + safeUser + "@" + safeDomain + ">;tag=" + tag + "\r\n"
+            + "To: <sip:" + safeDomain + ">\r\n"
+            + "Call-ID: " + callId + "\r\n"
+            + "CSeq: 1 OPTIONS\r\n"
+            + "User-Agent: ProDialer-Android/1.0\r\n"
+            + "Accept: application/sdp\r\n"
+            + "Content-Length: 0\r\n\r\n";
+    }
+
+    private int parseSipStatusCode(String firstLine) {
+        if (firstLine == null || !firstLine.startsWith("SIP/2.0")) return 0;
+        String[] parts = firstLine.trim().split("\\s+");
+        if (parts.length >= 2) {
+            try {
+                return Integer.parseInt(parts[1]);
+            } catch (Exception ignored) {
+            }
+        }
+        return 0;
+    }
+
+    @PluginMethod
+    public void checkSipServer(PluginCall call) {
+        String host = call.getString("host", "").trim();
+        String domain = call.getString("domain", host).trim();
+        String username = call.getString("username", "prodialer").trim();
+        String transport = call.getString("transport", "UDP").trim().toUpperCase(Locale.US);
+        int port = call.getInt("port", "TLS".equals(transport) ? 5061 : 5060);
+
+        if (host.isEmpty()) {
+            JSObject res = new JSObject();
+            res.put("reachable", false);
+            res.put("sipResponded", false);
+            res.put("status", "failed");
+            res.put("error", "Missing server hostname");
+            call.resolve(res);
+            return;
+        }
+
+        sipExecutor.execute(() -> {
+            long start = System.currentTimeMillis();
+            JSObject res = new JSObject();
+            try {
+                InetAddress addr = InetAddress.getByName(host);
+                int timeoutMs = 3500;
+
+                if ("UDP".equals(transport)) {
+                    DatagramSocket socket = null;
+                    try {
+                        socket = new DatagramSocket();
+                        socket.setSoTimeout(timeoutMs);
+                        String options = buildSipOptionsPacket(host, port, domain, username, "UDP", "0.0.0.0");
+                        byte[] sendBuf = options.getBytes(StandardCharsets.UTF_8);
+                        DatagramPacket sendPacket = new DatagramPacket(sendBuf, sendBuf.length, addr, port);
+                        socket.send(sendPacket);
+
+                        byte[] recvBuf = new byte[2048];
+                        DatagramPacket recvPacket = new DatagramPacket(recvBuf, recvBuf.length);
+                        socket.receive(recvPacket);
+                        long latency = Math.max(1, System.currentTimeMillis() - start);
+                        String reply = new String(recvPacket.getData(), 0, recvPacket.getLength(), StandardCharsets.UTF_8);
+                        String firstLine = reply.split("\r?\n", 2)[0];
+                        int code = parseSipStatusCode(firstLine);
+
+                        res.put("reachable", true);
+                        res.put("sipResponded", code > 0);
+                        res.put("statusCode", code);
+                        res.put("latencyMs", latency);
+                        res.put("status", "registered");
+                        res.put("error", JSONObject.NULL);
+                    } finally {
+                        if (socket != null) socket.close();
+                    }
+                } else if ("TLS".equals(transport)) {
+                    Socket rawSocket = null;
+                    SSLSocket sslSocket = null;
+                    try {
+                        rawSocket = new Socket();
+                        rawSocket.connect(new InetSocketAddress(addr, port), timeoutMs);
+                        rawSocket.setSoTimeout(timeoutMs);
+                        SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+                        sslSocket = (SSLSocket) factory.createSocket(rawSocket, host, port, true);
+                        sslSocket.startHandshake();
+                        long latency = Math.max(1, System.currentTimeMillis() - start);
+
+                        int code = 0;
+                        try {
+                            OutputStream os = sslSocket.getOutputStream();
+                            String options = buildSipOptionsPacket(host, port, domain, username, "TLS", sslSocket.getLocalAddress().getHostAddress());
+                            os.write(options.getBytes(StandardCharsets.UTF_8));
+                            os.flush();
+                            BufferedReader reader = new BufferedReader(new InputStreamReader(sslSocket.getInputStream(), StandardCharsets.UTF_8));
+                            String firstLine = reader.readLine();
+                            code = parseSipStatusCode(firstLine);
+                        } catch (Exception ignored) {
+                        }
+
+                        res.put("reachable", true);
+                        res.put("sipResponded", code > 0);
+                        res.put("statusCode", code);
+                        res.put("latencyMs", latency);
+                        res.put("status", "registered");
+                        res.put("error", JSONObject.NULL);
+                    } finally {
+                        if (sslSocket != null) {
+                            try { sslSocket.close(); } catch (Exception ignored) {}
+                        } else if (rawSocket != null) {
+                            try { rawSocket.close(); } catch (Exception ignored) {}
+                        }
+                    }
+                } else {
+                    Socket socket = null;
+                    try {
+                        socket = new Socket();
+                        socket.connect(new InetSocketAddress(addr, port), timeoutMs);
+                        socket.setSoTimeout(timeoutMs);
+                        long latency = Math.max(1, System.currentTimeMillis() - start);
+
+                        int code = 0;
+                        try {
+                            OutputStream os = socket.getOutputStream();
+                            String options = buildSipOptionsPacket(host, port, domain, username, "TCP", socket.getLocalAddress().getHostAddress());
+                            os.write(options.getBytes(StandardCharsets.UTF_8));
+                            os.flush();
+                            BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+                            String firstLine = reader.readLine();
+                            code = parseSipStatusCode(firstLine);
+                        } catch (Exception ignored) {
+                        }
+
+                        res.put("reachable", true);
+                        res.put("sipResponded", code > 0);
+                        res.put("statusCode", code);
+                        res.put("latencyMs", latency);
+                        res.put("status", "registered");
+                        res.put("error", JSONObject.NULL);
+                    } finally {
+                        if (socket != null) {
+                            try { socket.close(); } catch (Exception ignored) {}
+                        }
+                    }
+                }
+            } catch (java.net.UnknownHostException e) {
+                res.put("reachable", false);
+                res.put("sipResponded", false);
+                res.put("status", "failed");
+                res.put("error", "Server down / Host not found");
+            } catch (java.net.SocketTimeoutException e) {
+                res.put("reachable", false);
+                res.put("sipResponded", false);
+                res.put("status", "failed");
+                res.put("error", "Server down / Timed out");
+            } catch (java.net.ConnectException e) {
+                res.put("reachable", false);
+                res.put("sipResponded", false);
+                res.put("status", "failed");
+                res.put("error", "Server down / Connection refused");
+            } catch (Exception e) {
+                String msg = e.getMessage() != null ? e.getMessage() : "Unreachable";
+                res.put("reachable", false);
+                res.put("sipResponded", false);
+                res.put("status", "failed");
+                res.put("error", "Server down: " + msg);
+            }
+            call.resolve(res);
+        });
+    }
+
+    private String formatModeShort(String mode) {
+        if ("incoming_only".equals(mode)) return "RX Only";
+        if ("outgoing_only".equals(mode)) return "TX Only";
+        return "Both";
+    }
+
+    @PluginMethod
+    public void updateSipStatusNotification(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve();
+            return;
+        }
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) {
+            call.resolve();
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                SIP_CHANNEL_ID,
+                "SIP Server Status",
+                NotificationManager.IMPORTANCE_LOW
+            );
+            channel.setDescription("Shows which SIP servers are online, offline, or down in the notification shade.");
+            channel.setShowBadge(false);
+            channel.setSound(null, null);
+            channel.enableVibration(false);
+            nm.createNotificationChannel(channel);
+        }
+
+        JSArray accounts = call.getArray("accounts", new JSArray());
+        List<String> onlineNames = new ArrayList<>();
+        List<String> downNames = new ArrayList<>();
+        StringBuilder details = new StringBuilder();
+        int enabledCount = 0;
+
+        try {
+            for (int i = 0; i < accounts.length(); i++) {
+                JSONObject obj = accounts.optJSONObject(i);
+                if (obj == null || !obj.optBoolean("enabled", false)) continue;
+                enabledCount++;
+                String name = obj.optString("name", "SIP " + (i + 1));
+                String status = obj.optString("status", "unregistered");
+                String callMode = obj.optString("callMode", "both");
+                int latency = obj.optInt("latencyMs", -1);
+                String modeLabel = formatModeShort(callMode);
+
+                if (details.length() > 0) details.append("\n");
+
+                if ("registered".equals(status)) {
+                    onlineNames.add(name + " (" + modeLabel + ")");
+                    details.append("● ").append(name).append(" · Online · ").append(modeLabel);
+                    if (latency > 0) details.append(" · ").append(latency).append("ms");
+                } else if ("failed".equals(status)) {
+                    downNames.add(name);
+                    details.append("✖ ").append(name).append(" · Server Down · ").append(modeLabel);
+                } else if ("connecting".equals(status) || "registering".equals(status)) {
+                    details.append("◐ ").append(name).append(" · Checking... · ").append(modeLabel);
+                } else {
+                    details.append("○ ").append(name).append(" · Offline · ").append(modeLabel);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        if (enabledCount == 0 || !hasNotificationPerm()) {
+            nm.cancel(SIP_NOTIFICATION_ID);
+            JSObject res = new JSObject();
+            res.put("shown", false);
+            call.resolve(res);
+            return;
+        }
+
+        String title;
+        if (!onlineNames.isEmpty() && !downNames.isEmpty()) {
+            title = "ProDialer · " + onlineNames.size() + " Online · " + downNames.size() + " Down";
+        } else if (!onlineNames.isEmpty()) {
+            title = "ProDialer · " + onlineNames.size() + " SIP Online";
+        } else if (!downNames.isEmpty()) {
+            title = "ProDialer · " + downNames.size() + " SIP Server Down";
+        } else {
+            title = "ProDialer · SIP Offline";
+        }
+
+        String summary;
+        if (!onlineNames.isEmpty()) {
+            summary = "Online: " + String.join(", ", onlineNames);
+        } else if (!downNames.isEmpty()) {
+            summary = "Down: " + String.join(", ", downNames);
+        } else {
+            summary = "Tap to check SIP connections";
+        }
+
+        Intent openIntent = new Intent(ctx, MainActivity.class);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            piFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent contentIntent = PendingIntent.getActivity(ctx, 0, openIntent, piFlags);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, SIP_CHANNEL_ID)
+            .setSmallIcon(ctx.getApplicationInfo().icon)
+            .setContentTitle(title)
+            .setContentText(summary)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(details.toString()))
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setContentIntent(contentIntent);
+
+        try {
+            nm.notify(SIP_NOTIFICATION_ID, builder.build());
+            JSObject res = new JSObject();
+            res.put("shown", true);
+            call.resolve(res);
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("shown", false);
+            res.put("error", e.getMessage());
+            call.resolve(res);
+        }
+    }
+
+    private void stopActiveRingtoneInternal() {
+        try {
+            if (stopRingtoneRunnable != null) {
+                mainHandler.removeCallbacks(stopRingtoneRunnable);
+                stopRingtoneRunnable = null;
+            }
+            if (activeRingtone != null) {
+                if (activeRingtone.isPlaying()) {
+                    activeRingtone.stop();
+                }
+                activeRingtone = null;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @PluginMethod
+    public void getDefaultRingtoneInfo(PluginCall call) {
+        Context ctx = getContext();
+        JSObject res = new JSObject();
+        try {
+            Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+            String title = "Phone Default";
+            if (uri != null && ctx != null) {
+                Ringtone r = RingtoneManager.getRingtone(ctx, uri);
+                if (r != null) {
+                    String t = r.getTitle(ctx);
+                    if (t != null && !t.trim().isEmpty()) title = t.trim();
+                }
+            }
+            res.put("uri", uri != null ? uri.toString() : "");
+            res.put("title", title);
+        } catch (Exception e) {
+            res.put("uri", "");
+            res.put("title", "Phone Default");
+        }
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void pickSystemRingtone(PluginCall call) {
+        try {
+            String currentUriStr = call.getString("currentUri", "").trim();
+            Uri existing = !currentUriStr.isEmpty()
+                ? Uri.parse(currentUriStr)
+                : RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+
+            Intent intent = new Intent(RingtoneManager.ACTION_RINGTONE_PICKER);
+            intent.putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_RINGTONE);
+            intent.putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Choose Ringtone");
+            intent.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true);
+            intent.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false);
+            intent.putExtra(RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE));
+            if (existing != null) {
+                intent.putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existing);
+            }
+            startActivityForResult(call, intent, "ringtonePickerCallback");
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("picked", false);
+            res.put("error", e.getMessage());
+            call.resolve(res);
+        }
+    }
+
+    @ActivityCallback
+    private void ringtonePickerCallback(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSObject res = new JSObject();
+        try {
+            Intent data = result != null ? result.getData() : null;
+            if (result != null && result.getResultCode() == Activity.RESULT_OK && data != null) {
+                Uri pickedUri;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pickedUri = data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri.class);
+                } else {
+                    pickedUri = data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
+                }
+                if (pickedUri != null) {
+                    String title = "Custom Ringtone";
+                    Context ctx = getContext();
+                    if (ctx != null) {
+                        Ringtone r = RingtoneManager.getRingtone(ctx, pickedUri);
+                        if (r != null) {
+                            String t = r.getTitle(ctx);
+                            if (t != null && !t.trim().isEmpty()) title = t.trim();
+                        }
+                    }
+                    res.put("picked", true);
+                    res.put("uri", pickedUri.toString());
+                    res.put("title", title);
+                    call.resolve(res);
+                    return;
+                }
+            }
+            res.put("picked", false);
+            call.resolve(res);
+        } catch (Exception e) {
+            res.put("picked", false);
+            res.put("error", e.getMessage());
+            call.resolve(res);
+        }
+    }
+
+    @PluginMethod
+    public void playRingtone(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve();
+            return;
+        }
+        String uriStr = call.getString("uri", "").trim();
+        boolean loop = Boolean.TRUE.equals(call.getBoolean("loop", false));
+        int previewMs = call.getInt("previewMs", 4000);
+
+        mainHandler.post(() -> {
+            stopActiveRingtoneInternal();
+            try {
+                Uri targetUri = !uriStr.isEmpty()
+                    ? Uri.parse(uriStr)
+                    : RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+                if (targetUri == null) {
+                    call.resolve();
+                    return;
+                }
+                Ringtone r = RingtoneManager.getRingtone(ctx, targetUri);
+                if (r == null) {
+                    r = RingtoneManager.getRingtone(ctx, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE));
+                }
+                if (r != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        r.setLooping(loop);
+                        r.setAudioAttributes(
+                            new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                        );
+                    }
+                    activeRingtone = r;
+                    r.play();
+                    if (!loop && previewMs > 0) {
+                        stopRingtoneRunnable = this::stopActiveRingtoneInternal;
+                        mainHandler.postDelayed(stopRingtoneRunnable, previewMs);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            JSObject res = new JSObject();
+            res.put("playing", activeRingtone != null);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void stopRingtone(PluginCall call) {
+        mainHandler.post(() -> {
+            stopActiveRingtoneInternal();
+            JSObject res = new JSObject();
+            res.put("stopped", true);
+            call.resolve(res);
+        });
     }
 }

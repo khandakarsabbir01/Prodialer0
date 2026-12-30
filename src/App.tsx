@@ -5,10 +5,12 @@ import {
   Grid3x3,
   MessageSquare,
   Moon,
+  Phone,
   RefreshCw,
   Settings,
   Sun,
   Users,
+  X,
 } from 'lucide-react';
 import type {
   ActiveCall,
@@ -47,6 +49,7 @@ import {
   parseVcfContacts,
 } from './utils/format';
 import {
+  playRingtoneBurst,
   startIncomingRingtone,
   stopIncomingRingtone,
 } from './utils/audio';
@@ -65,19 +68,27 @@ import { useAppUpdate } from './hooks/useAppUpdate';
 import {
   isNativeAndroid,
   nativeAddDeviceContact,
+  nativeCheckSipServer,
   nativeGetDeviceCallLog,
   nativeGetDeviceContacts,
   nativeGetDeviceInfo,
+  nativeGetDefaultRingtoneInfo,
   nativeGetLaunchNumber,
   nativeGetPermissionStatus,
   nativeGetSimCards,
   nativeOpenAppSettings,
   nativeOpenAutostartSettings,
+  nativeOpenDefaultDialerPrompt,
   nativeOpenOverlayAndLockScreenSettings,
+  nativePickSystemRingtone,
   nativePlaceCall,
+  nativePlayRingtone,
   nativeRequestBatteryOptimization,
   nativeRequestPermissions,
   nativeSendSms,
+  nativeSetSystemBarsTheme,
+  nativeStopRingtone,
+  nativeUpdateSipStatusNotification,
   type NativeDeviceInfo,
   type NativePermissionStatus,
 } from './utils/nativeBridge';
@@ -163,6 +174,13 @@ export default function App() {
   const [nativeApp, setNativeApp] = useState<boolean>(false);
   const [nativePerms, setNativePerms] = useState<NativePermissionStatus | null>(null);
   const [deviceInfo, setDeviceInfo] = useState<NativeDeviceInfo | null>(null);
+  const [pendingSimCall, setPendingSimCall] = useState<{
+    number: string;
+    contact?: Contact;
+  } | null>(null);
+  const [rememberDefaultSimGlobal, setRememberDefaultSimGlobal] = useState(false);
+  const sipAccountsRef = useRef<SipAccount[]>(sipAccounts);
+  sipAccountsRef.current = sipAccounts;
   const [autostartConfirmed, setAutostartConfirmed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(AUTOSTART_CONFIRMED_KEY) === 'true';
@@ -228,6 +246,10 @@ export default function App() {
         'content',
         shouldDark ? (settings.pureBlackOled ? '#000000' : '#060B14') : '#F4F7FB'
       );
+    }
+    if (isNativeAndroid()) {
+      const barHex = shouldDark ? (settings.pureBlackOled ? '#000000' : '#0C1424') : '#FFFFFF';
+      void nativeSetSystemBarsTheme(shouldDark, barHex);
     }
   }, [settings.theme, settings.accentTheme, settings.pureBlackOled]);
 
@@ -318,6 +340,14 @@ export default function App() {
       void (async () => {
         const info = await nativeGetDeviceInfo();
         if (info) setDeviceInfo(info);
+        const defTone = await nativeGetDefaultRingtoneInfo();
+        if (defTone?.title) {
+          setSettings((prev) =>
+            prev.customRingtoneUri
+              ? prev
+              : { ...prev, customRingtoneName: defTone.title }
+          );
+        }
         const launchNum = await nativeGetLaunchNumber();
         if (launchNum) {
           setDialNumber(launchNum);
@@ -338,6 +368,32 @@ export default function App() {
           setNativePerms(requested);
         }
         await refreshNativeData(true);
+        // Immediately verify real SIP server status instead of keeping stale cached status
+        const currentSips = sipAccountsRef.current;
+        for (const acc of currentSips) {
+          if (!acc.enabled) continue;
+          const res = await nativeCheckSipServer({
+            host: acc.serverProxy || acc.domain,
+            port: acc.port,
+            transport: acc.transport,
+            domain: acc.domain,
+            username: acc.username,
+          });
+          if (!res) continue;
+          setSipAccounts((prev) =>
+            prev.map((a) =>
+              a.id === acc.id
+                ? {
+                    ...a,
+                    status: res.status,
+                    latencyMs: res.latencyMs ?? null,
+                    lastRegisteredAt: res.reachable ? new Date().toISOString() : a.lastRegisteredAt,
+                    lastError: res.reachable ? null : res.error || 'Server Down',
+                  }
+                : a
+            )
+          );
+        }
       })();
     }
 
@@ -351,6 +407,58 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [refreshNativeData]);
+
+  // Keep phone notification shade / shutter updated with live SIP online & down status
+  useEffect(() => {
+    if (!nativeApp) return;
+    void nativeUpdateSipStatusNotification(
+      sipAccounts.map((acc) => ({
+        name: acc.name,
+        enabled: acc.enabled,
+        status: acc.status,
+        callMode: acc.callMode ?? 'both',
+        latencyMs: acc.latencyMs ?? null,
+        error: acc.lastError ?? null,
+      }))
+    );
+  }, [nativeApp, sipAccounts, nativePerms?.notifications]);
+
+  // Periodically re-check enabled SIP servers on native Android so server-down status updates automatically
+  useEffect(() => {
+    if (!nativeApp || !settings.autoRegistration) return;
+    const intervalMs = Math.max(30, routingRules.healthCheckIntervalSec || 60) * 1000;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      const enabled = sipAccountsRef.current.filter((a) => a.enabled);
+      enabled.forEach((acc) => {
+        void nativeCheckSipServer({
+          host: acc.serverProxy || acc.domain,
+          port: acc.port,
+          transport: acc.transport,
+          domain: acc.domain,
+          username: acc.username,
+        }).then((res) => {
+          if (!res) return;
+          setSipAccounts((prev) =>
+            prev.map((a) =>
+              a.id === acc.id
+                ? {
+                    ...a,
+                    status: res.status,
+                    latencyMs: res.latencyMs ?? null,
+                    lastRegisteredAt: res.reachable
+                      ? new Date().toISOString()
+                      : a.lastRegisteredAt,
+                    lastError: res.reachable ? null : res.error || 'Server Down',
+                  }
+                : a
+            )
+          );
+        });
+      });
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [nativeApp, settings.autoRegistration, routingRules.healthCheckIntervalSec]);
 
   // Keyboard cleanup
   useEffect(() => {
@@ -421,7 +529,10 @@ export default function App() {
         if (!acc) continue;
         path.push(acc.shortLabel);
         const isOnline =
-          id !== overrideFailedId && acc.enabled && acc.status === 'registered';
+          id !== overrideFailedId &&
+          acc.enabled &&
+          acc.status === 'registered' &&
+          acc.callMode !== 'outgoing_only';
         if (isOnline) {
           return { account: acc, path };
         }
@@ -438,6 +549,25 @@ export default function App() {
       if (!clean) return;
       const meta = getAccountMeta(accountId);
       const sipAcc = sipAccounts.find((s) => s.id === accountId);
+
+      // Enforce callMode on SIP outgoing calls
+      if (sipAcc && sipAcc.callMode === 'incoming_only') {
+        pushToast(`${sipAcc.name} is set to Receive Only.`, 'warning');
+        return;
+      }
+
+      // If caller tapped a SIM/contact/history call while "Ask every time" is active
+      if (
+        !sipAcc &&
+        settings.defaultSimId === 'ask' &&
+        simAccounts.filter((s) => s.enabled).length > 1 &&
+        !contact &&
+        accountId === 'ask'
+      ) {
+        setRememberDefaultSimGlobal(false);
+        setPendingSimCall({ number: clean, contact });
+        return;
+      }
 
       // On Android APK, place REAL cellular calls when using SIM 1 / SIM 2
       if (isNativeAndroid() && !sipAcc) {
@@ -459,7 +589,7 @@ export default function App() {
       if (sipAcc && sipAcc.status !== 'registered') {
         if (routingRules.autoFailover) {
           const fallback = resolveSipFailover(sipAcc.id);
-          if (fallback.account) {
+          if (fallback.account && fallback.account.callMode !== 'incoming_only') {
             finalAccount = {
               id: fallback.account.id,
               label: fallback.account.shortLabel,
@@ -472,11 +602,11 @@ export default function App() {
               'warning'
             );
           } else {
-            pushToast(`${sipAcc.shortLabel} is not registered.`, 'error');
+            pushToast(`${sipAcc.shortLabel} server is down or offline.`, 'error');
             return;
           }
         } else {
-          pushToast(`${sipAcc.shortLabel} is not registered.`, 'error');
+          pushToast(`${sipAcc.shortLabel} server is down or offline.`, 'error');
           return;
         }
       }
@@ -515,7 +645,7 @@ export default function App() {
         );
       }, 1600);
     },
-    [contacts, getAccountMeta, pushToast, resolveSipFailover, routingRules.autoFailover, simAccounts, sipAccounts]
+    [contacts, getAccountMeta, pushToast, resolveSipFailover, routingRules.autoFailover, settings.defaultSimId, simAccounts, sipAccounts]
   );
 
   const handleSimulateIncoming = useCallback(
@@ -552,13 +682,26 @@ export default function App() {
         recording: false,
       };
       setActiveCall(call);
-      startIncomingRingtone(settings.ringtone);
+      if (isNativeAndroid() && settings.ringtone === 'system') {
+        void nativePlayRingtone(settings.customRingtoneUri || '', true, 0);
+      } else {
+        startIncomingRingtone(settings.ringtone);
+      }
     },
-    [blockedNumbers, contacts, getAccountMeta, pushToast, selectedAccountId, settings.ringtone]
+    [
+      blockedNumbers,
+      contacts,
+      getAccountMeta,
+      pushToast,
+      selectedAccountId,
+      settings.customRingtoneUri,
+      settings.ringtone,
+    ]
   );
 
   const handleAnswerCall = () => {
     stopIncomingRingtone();
+    void nativeStopRingtone();
     setActiveCall((prev) =>
       prev ? { ...prev, phase: 'active', startedAt: Date.now() } : null
     );
@@ -566,6 +709,7 @@ export default function App() {
 
   const handleRejectCall = () => {
     stopIncomingRingtone();
+    void nativeStopRingtone();
     if (activeCall) {
       appendCallRecord(activeCall, 'rejected', 0);
       pushToast(`Rejected call from ${activeCall.callerName}`, 'info');
@@ -575,6 +719,7 @@ export default function App() {
 
   const handleHangupCall = () => {
     stopIncomingRingtone();
+    void nativeStopRingtone();
     if (callConnectTimerRef.current) {
       window.clearTimeout(callConnectTimerRef.current);
       callConnectTimerRef.current = null;
@@ -830,65 +975,109 @@ export default function App() {
     pushToast('SIP account removed', 'info');
   };
 
-  const handleRegisterSip = (id: string) => {
-    const target = sipAccounts.find((a) => a.id === id);
-    if (!target || !target.enabled) return;
+  const handleRegisterSip = useCallback(
+    (id: string) => {
+      const target = sipAccountsRef.current.find((a) => a.id === id);
+      if (!target || !target.enabled) return;
 
-    // Duplicate registration prevention guard
-    if (
-      routingRules.preventDuplicateRegistration &&
-      (target.status === 'registered' ||
-        target.status === 'registering' ||
-        target.status === 'connecting')
-    ) {
-      pushToast(`${target.shortLabel} already has an active registration session.`, 'warning');
-      return;
-    }
-
-    const sessionId = createSessionId(target.id);
-    setSipAccounts((prev) =>
-      prev.map((a) =>
-        a.id === id
-          ? { ...a, status: 'connecting', sessionId, lastError: null }
-          : a
-      )
-    );
-
-    const t1 = window.setTimeout(() => {
-      setSipAccounts((prev) =>
-        prev.map((a) =>
-          a.id === id ? { ...a, status: 'registering' } : a
-        )
-      );
-    }, 500);
-
-    const t2 = window.setTimeout(() => {
+      const sessionId = createSessionId(target.id);
       setSipAccounts((prev) =>
         prev.map((a) =>
           a.id === id
-            ? {
-                ...a,
-                status: 'registered',
-                lastRegisteredAt: new Date().toISOString(),
-              }
+            ? { ...a, status: 'connecting', sessionId, lastError: null }
             : a
         )
       );
-      pushToast(`${target.name} registered (${sessionId})`, 'success');
-    }, 1200);
 
-    sipTimersRef.current.push(t1, t2);
-  };
+      if (isNativeAndroid()) {
+        void nativeCheckSipServer({
+          host: target.serverProxy || target.domain,
+          port: target.port,
+          transport: target.transport,
+          domain: target.domain,
+          username: target.username,
+        }).then((res) => {
+          if (!res) {
+            setSipAccounts((prev) =>
+              prev.map((a) =>
+                a.id === id
+                  ? { ...a, status: 'failed', latencyMs: null, lastError: 'Server check failed' }
+                  : a
+              )
+            );
+            return;
+          }
+          setSipAccounts((prev) =>
+            prev.map((a) =>
+              a.id === id
+                ? {
+                    ...a,
+                    status: res.status,
+                    latencyMs: res.latencyMs ?? null,
+                    lastRegisteredAt: res.reachable
+                      ? new Date().toISOString()
+                      : a.lastRegisteredAt,
+                    lastError: res.reachable ? null : res.error || 'Server Down',
+                  }
+                : a
+            )
+          );
+          if (res.reachable) {
+            pushToast(
+              `${target.name} online (${res.latencyMs ?? 0}ms)`,
+              'success'
+            );
+          } else {
+            pushToast(
+              `${target.name}: ${res.error || 'Server Down'}`,
+              'error'
+            );
+          }
+        });
+        return;
+      }
+
+      // On browser preview, raw UDP/TCP/TLS SIP sockets aren't available
+      const t1 = window.setTimeout(() => {
+        setSipAccounts((prev) =>
+          prev.map((a) =>
+            a.id === id
+              ? {
+                  ...a,
+                  status: 'unregistered',
+                  latencyMs: null,
+                  lastError: 'Live SIP check runs in Android APK',
+                }
+              : a
+          )
+        );
+        pushToast('Live SIP server check works inside the Android APK.', 'warning');
+      }, 400);
+      sipTimersRef.current.push(t1);
+    },
+    [pushToast]
+  );
+
+  const handleCheckAllSips = useCallback(() => {
+    const enabled = sipAccountsRef.current.filter((a) => a.enabled);
+    if (enabled.length === 0) {
+      pushToast('No enabled SIP accounts to check.', 'info');
+      return;
+    }
+    enabled.forEach((acc) => {
+      handleRegisterSip(acc.id);
+    });
+  }, [handleRegisterSip, pushToast]);
 
   const handleUnregisterSip = (id: string) => {
     setSipAccounts((prev) =>
       prev.map((a) =>
         a.id === id
-          ? { ...a, status: 'unregistered', sessionId: null }
+          ? { ...a, status: 'unregistered', sessionId: null, latencyMs: null, lastError: null }
           : a
       )
     );
-    pushToast('SIP account unregistered', 'info');
+    pushToast('SIP account disconnected', 'info');
   };
 
   const handleMarkSipFailed = (id: string) => {
@@ -1499,7 +1688,37 @@ export default function App() {
             onToggleEnableSip={handleToggleEnableSip}
             onRegisterSip={handleRegisterSip}
             onUnregisterSip={handleUnregisterSip}
+            onCheckAllSips={handleCheckAllSips}
             onOpenBatterySetup={() => setShowBatterySetup(true)}
+            onOpenDefaultDialer={() => {
+              void nativeOpenDefaultDialerPrompt().then((res) => {
+                if (res.isDefaultDialer) {
+                  pushToast('ProDialer is already your default phone app.', 'success');
+                }
+                void refreshNativeData(true);
+              });
+            }}
+            onPickRingtone={() => {
+              void nativePickSystemRingtone(settings.customRingtoneUri).then((res) => {
+                if (res.picked && res.uri) {
+                  setSettings((prev) => ({
+                    ...prev,
+                    ringtone: 'system',
+                    customRingtoneUri: res.uri,
+                    customRingtoneName: res.title || 'Custom Ringtone',
+                  }));
+                  pushToast(`Ringtone set to ${res.title || 'Custom Ringtone'}`, 'success');
+                }
+              });
+            }}
+            onPreviewRingtone={() => {
+              if (isNativeAndroid() && settings.ringtone === 'system') {
+                void nativePlayRingtone(settings.customRingtoneUri || '', false, 3500);
+              } else {
+                void nativeStopRingtone();
+                playRingtoneBurst(settings.ringtone);
+              }
+            }}
           />
         )}
 
@@ -1622,6 +1841,79 @@ export default function App() {
           }
         }}
       />
+
+      {/* Global SIM Picker Modal (for calls triggered outside Dialer when Ask every time is set) */}
+      {pendingSimCall && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Choose SIM to call"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] p-5 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9]">
+                  Choose SIM card
+                </h3>
+                <p className="text-xs font-mono text-[#52647D] dark:text-[#94A3B8]">
+                  {pendingSimCall.number}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingSimCall(null)}
+                className="w-9 h-9 rounded-full flex items-center justify-center text-[#52647D] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2">
+              {simAccounts
+                .filter((s) => s.enabled)
+                .map((sim) => (
+                  <button
+                    key={sim.id}
+                    type="button"
+                    onClick={() => {
+                      if (rememberDefaultSimGlobal) {
+                        setSettings((prev) => ({ ...prev, defaultSimId: sim.id }));
+                      }
+                      const target = pendingSimCall;
+                      setPendingSimCall(null);
+                      handlePlaceCall(target.number, sim.id, target.contact);
+                    }}
+                    className="w-full h-14 px-4 rounded-2xl bg-[#F4F7FB] dark:bg-[#111D33] border border-[#D8E2EE] dark:border-[#1E2E4A] hover:border-[#16A34A] flex items-center gap-3 transition-colors"
+                  >
+                    <div className="w-9 h-9 rounded-full bg-[#16A34A] text-white flex items-center justify-center">
+                      <Phone className="w-4 h-4" />
+                    </div>
+                    <div className="text-left">
+                      <div className="text-sm font-bold text-[#0B1526] dark:text-[#F1F5F9]">
+                        {sim.label}
+                      </div>
+                      <div className="text-xs text-[#52647D] dark:text-[#94A3B8]">
+                        {sim.carrier}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+            </div>
+            <label className="flex items-center gap-2.5 pt-1 px-1 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberDefaultSimGlobal}
+                onChange={(e) => setRememberDefaultSimGlobal(e.target.checked)}
+                className="w-4 h-4 accent-[var(--pd-accent)] rounded"
+              />
+              <span className="text-xs font-medium text-[#52647D] dark:text-[#94A3B8]">
+                Set as default SIM for future calls
+              </span>
+            </label>
+          </div>
+        </div>
+      )}
 
       {/* Offline Status Banner */}
       <OfflineBanner />

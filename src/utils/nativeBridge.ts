@@ -70,6 +70,47 @@ interface NativePluginApi {
     error?: string;
   }>;
   getLaunchNumber: () => Promise<{ number: string }>;
+  setSystemBarsTheme: (payload: {
+    dark: boolean;
+    backgroundColor?: string;
+  }) => Promise<{ applied: boolean }>;
+  checkSipServer: (payload: {
+    host: string;
+    port: number;
+    transport: string;
+    domain?: string;
+    username?: string;
+  }) => Promise<{
+    reachable: boolean;
+    sipResponded: boolean;
+    statusCode?: number;
+    latencyMs?: number;
+    status: 'registered' | 'failed';
+    error?: string | null;
+  }>;
+  updateSipStatusNotification: (payload: {
+    accounts: Array<{
+      name: string;
+      enabled: boolean;
+      status: string;
+      callMode?: string;
+      latencyMs?: number | null;
+      error?: string | null;
+    }>;
+  }) => Promise<{ shown: boolean; error?: string }>;
+  getDefaultRingtoneInfo: () => Promise<{ uri: string; title: string }>;
+  pickSystemRingtone: (payload?: { currentUri?: string }) => Promise<{
+    picked: boolean;
+    uri?: string;
+    title?: string;
+    error?: string;
+  }>;
+  playRingtone: (payload: {
+    uri?: string;
+    loop?: boolean;
+    previewMs?: number;
+  }) => Promise<{ playing: boolean }>;
+  stopRingtone: () => Promise<{ stopped: boolean }>;
 }
 
 declare global {
@@ -268,5 +309,136 @@ export async function nativeGetLaunchNumber(): Promise<string> {
     return res.number || '';
   } catch {
     return '';
+  }
+}
+
+export async function nativeSetSystemBarsTheme(
+  dark: boolean,
+  backgroundColor?: string
+): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin?.setSystemBarsTheme) return false;
+  try {
+    const res = await plugin.setSystemBarsTheme({ dark, backgroundColor });
+    return Boolean(res.applied);
+  } catch {
+    return false;
+  }
+}
+
+export interface SipProbeResult {
+  reachable: boolean;
+  sipResponded: boolean;
+  statusCode?: number;
+  latencyMs?: number;
+  status: 'registered' | 'failed';
+  error?: string | null;
+}
+
+export async function nativeCheckSipServer(payload: {
+  host: string;
+  port: number;
+  transport: string;
+  domain?: string;
+  username?: string;
+}): Promise<SipProbeResult | null> {
+  const plugin = getNativePlugin();
+  if (!plugin?.checkSipServer) return null;
+  try {
+    return await plugin.checkSipServer(payload);
+  } catch {
+    return {
+      reachable: false,
+      sipResponded: false,
+      status: 'failed',
+      error: 'Server check failed',
+    };
+  }
+}
+
+export async function nativeUpdateSipStatusNotification(
+  accounts: Array<{
+    name: string;
+    enabled: boolean;
+    status: string;
+    callMode?: string;
+    latencyMs?: number | null;
+    error?: string | null;
+  }>
+): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin?.updateSipStatusNotification) return false;
+  try {
+    const res = await plugin.updateSipStatusNotification({ accounts });
+    return Boolean(res.shown);
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeOpenDefaultDialerPrompt(): Promise<{
+  isDefaultDialer: boolean;
+  opened: boolean;
+}> {
+  const plugin = getNativePlugin();
+  if (!plugin?.openDefaultDialerPrompt) return { isDefaultDialer: false, opened: false };
+  try {
+    const res = await plugin.openDefaultDialerPrompt();
+    return { isDefaultDialer: Boolean(res.isDefaultDialer), opened: Boolean(res.opened) };
+  } catch {
+    return { isDefaultDialer: false, opened: false };
+  }
+}
+
+export async function nativeGetDefaultRingtoneInfo(): Promise<{
+  uri: string;
+  title: string;
+} | null> {
+  const plugin = getNativePlugin();
+  if (!plugin?.getDefaultRingtoneInfo) return null;
+  try {
+    return await plugin.getDefaultRingtoneInfo();
+  } catch {
+    return null;
+  }
+}
+
+export async function nativePickSystemRingtone(currentUri?: string): Promise<{
+  picked: boolean;
+  uri?: string;
+  title?: string;
+}> {
+  const plugin = getNativePlugin();
+  if (!plugin?.pickSystemRingtone) return { picked: false };
+  try {
+    const res = await plugin.pickSystemRingtone({ currentUri: currentUri || '' });
+    return { picked: Boolean(res.picked), uri: res.uri, title: res.title };
+  } catch {
+    return { picked: false };
+  }
+}
+
+export async function nativePlayRingtone(
+  uri?: string,
+  loop = false,
+  previewMs = 4000
+): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin?.playRingtone) return false;
+  try {
+    const res = await plugin.playRingtone({ uri: uri || '', loop, previewMs });
+    return Boolean(res.playing);
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeStopRingtone(): Promise<void> {
+  const plugin = getNativePlugin();
+  if (!plugin?.stopRingtone) return;
+  try {
+    await plugin.stopRingtone();
+  } catch {
+    // Ignore errors
   }
 }
