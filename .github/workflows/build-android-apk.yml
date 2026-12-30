@@ -1,0 +1,140 @@
+name: Build ProDialer Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install web dependencies
+        run: npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+
+      - name: Build ProDialer web app
+        run: npm run build
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Capacitor CLI and Android platform
+        run: |
+          npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Configure ProDialer icons and Android permissions
+        run: |
+          set -euo pipefail
+
+          # Apply ProDialer launcher icons if ImageMagick is available
+          if [ -f "public/pwa-512x512.png" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick >/dev/null 2>&1 || true
+            if command -v convert >/dev/null 2>&1; then
+              declare -A SIZES=(
+                ["mipmap-mdpi"]=48
+                ["mipmap-hdpi"]=72
+                ["mipmap-xhdpi"]=96
+                ["mipmap-xxhdpi"]=144
+                ["mipmap-xxxhdpi"]=192
+              )
+              for dir in "${!SIZES[@]}"; do
+                target="android/app/src/main/res/$dir"
+                if [ -d "$target" ]; then
+                  size="${SIZES[$dir]}"
+                  convert public/pwa-512x512.png -resize "${size}x${size}!" "$target/ic_launcher.png"
+                  convert public/pwa-512x512.png -resize "${size}x${size}!" "$target/ic_launcher_round.png"
+                fi
+              done
+            fi
+          fi
+
+          # Add telephony, contacts, SMS, audio, and tel: link support to AndroidManifest.xml
+          python3 - <<'PY'
+          from pathlib import Path
+
+          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
+          text = manifest_path.read_text(encoding="utf-8")
+
+          perms = [
+              "android.permission.INTERNET",
+              "android.permission.CALL_PHONE",
+              "android.permission.READ_PHONE_STATE",
+              "android.permission.READ_CONTACTS",
+              "android.permission.WRITE_CONTACTS",
+              "android.permission.READ_CALL_LOG",
+              "android.permission.SEND_SMS",
+              "android.permission.RECORD_AUDIO",
+              "android.permission.MODIFY_AUDIO_SETTINGS",
+              "android.permission.VIBRATE",
+              "android.permission.POST_NOTIFICATIONS",
+          ]
+
+          insert_lines = []
+          for p in perms:
+              if f'android:name="{p}"' not in text:
+                  insert_lines.append(f'    <uses-permission android:name="{p}" />')
+
+          if insert_lines and "</manifest>" in text:
+              text = text.replace(
+                  "</manifest>",
+                  "\n".join(insert_lines) + "\n</manifest>",
+                  1,
+              )
+
+          tel_filter = """
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="tel" />
+            </intent-filter>"""
+
+          if 'android:scheme="tel"' not in text and "</activity>" in text:
+              text = text.replace("</activity>", tel_filter + "\n        </activity>", 1)
+
+          manifest_path.write_text(text, encoding="utf-8")
+          PY
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Rename APK output
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk ProDialer-debug.apk
+          ls -lh ProDialer-debug.apk
+
+      - name: Upload ProDialer APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProDialer-Android-APK
+          path: ProDialer-debug.apk
+          retention-days: 30
