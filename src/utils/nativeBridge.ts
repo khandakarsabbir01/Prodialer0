@@ -115,6 +115,32 @@ interface NativePluginApi {
     number: string;
     domain?: string;
   }) => Promise<{ launched: boolean; mode?: string; noHandler?: boolean; error?: string }>;
+  getActiveNativeCall: () => Promise<NativeCallStateEvent>;
+  answerNativeCall: () => Promise<{ ok: boolean }>;
+  rejectNativeCall: () => Promise<{ ok: boolean }>;
+  hangupNativeCall: () => Promise<{ ok: boolean }>;
+  setNativeCallMuted: (payload: { muted: boolean }) => Promise<{ ok: boolean }>;
+  setNativeCallSpeaker: (payload: { speaker: boolean }) => Promise<{ ok: boolean }>;
+  setNativeCallHold: (payload: { hold: boolean }) => Promise<{ ok: boolean }>;
+  sendNativeDtmf: (payload: { digit: string }) => Promise<{ ok: boolean }>;
+  addListener?: (
+    eventName: 'nativeCallState',
+    listenerFunc: (event: NativeCallStateEvent) => void
+  ) => Promise<{ remove: () => Promise<void> }>;
+}
+
+export interface NativeCallStateEvent {
+  active: boolean;
+  callId?: string;
+  phase: 'ringing' | 'connecting' | 'active' | 'ended';
+  direction?: 'incoming' | 'outgoing';
+  number?: string;
+  displayName?: string;
+  ringStartedAt?: number;
+  startedAt?: number;
+  muted?: boolean;
+  speaker?: boolean;
+  hold?: boolean;
 }
 
 declare global {
@@ -450,13 +476,131 @@ export async function nativeStopRingtone(): Promise<void> {
 export async function nativePlaceSipCall(
   number: string,
   domain?: string
-): Promise<{ launched: boolean; noHandler?: boolean }> {
+): Promise<{ launched: boolean; mode?: string; noHandler?: boolean }> {
   const plugin = getNativePlugin();
   if (!plugin?.placeSipCall) return { launched: false, noHandler: true };
   try {
     const res = await plugin.placeSipCall({ number, domain: domain || '' });
-    return { launched: Boolean(res.launched), noHandler: Boolean(res.noHandler) };
+    return {
+      launched: Boolean(res.launched),
+      mode: res.mode,
+      noHandler: Boolean(res.noHandler),
+    };
   } catch {
     return { launched: false, noHandler: true };
   }
+}
+
+export async function nativeGetActiveCall(): Promise<NativeCallStateEvent | null> {
+  const plugin = getNativePlugin();
+  if (!plugin?.getActiveNativeCall) return null;
+  try {
+    return await plugin.getActiveNativeCall();
+  } catch {
+    return null;
+  }
+}
+
+export async function nativeAnswerCall(): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin?.answerNativeCall) return false;
+  try {
+    const res = await plugin.answerNativeCall();
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeRejectCall(): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin?.rejectNativeCall) return false;
+  try {
+    const res = await plugin.rejectNativeCall();
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeHangupCall(): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin?.hangupNativeCall) return false;
+  try {
+    const res = await plugin.hangupNativeCall();
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeSetCallMuted(muted: boolean): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin?.setNativeCallMuted) return false;
+  try {
+    const res = await plugin.setNativeCallMuted({ muted });
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeSetCallSpeaker(speaker: boolean): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin?.setNativeCallSpeaker) return false;
+  try {
+    const res = await plugin.setNativeCallSpeaker({ speaker });
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeSetCallHold(hold: boolean): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin?.setNativeCallHold) return false;
+  try {
+    const res = await plugin.setNativeCallHold({ hold });
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeSendDtmf(digit: string): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin?.sendNativeDtmf) return false;
+  try {
+    const res = await plugin.sendNativeDtmf({ digit });
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeNativeCallState(
+  cb: (event: NativeCallStateEvent) => void
+): () => void {
+  const plugin = getNativePlugin();
+  if (!plugin?.addListener) return () => {};
+  let removed = false;
+  let handle: { remove: () => Promise<void> } | null = null;
+  void plugin
+    .addListener('nativeCallState', (event) => {
+      if (!removed) cb(event);
+    })
+    .then((h) => {
+      if (removed) {
+        void h.remove();
+      } else {
+        handle = h;
+      }
+    })
+    .catch(() => {});
+  return () => {
+    removed = true;
+    if (handle) {
+      void handle.remove();
+    }
+  };
 }

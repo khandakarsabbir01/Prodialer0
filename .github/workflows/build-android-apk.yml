@@ -77,6 +77,8 @@ jobs:
           cp android-native/MainActivity.java "$JAVA_DIR/MainActivity.java"
           cp android-native/ProDialerNativePlugin.java "$JAVA_DIR/ProDialerNativePlugin.java"
           cp android-native/ProDialerInCallService.java "$JAVA_DIR/ProDialerInCallService.java"
+          cp android-native/ProDialerCallActionReceiver.java "$JAVA_DIR/ProDialerCallActionReceiver.java"
+          cp android-native/ProDialerSipEngine.java "$JAVA_DIR/ProDialerSipEngine.java"
           ls -la "$JAVA_DIR"
 
       - name: Configure ProDialer icons, version, and Android permissions
@@ -202,11 +204,34 @@ jobs:
               if f'android:name="{p}"' not in text:
                   insert_lines.append(f'    <uses-permission android:name="{p}" />')
 
+          if 'android:name="android.permission.BLUETOOTH"' not in text:
+              insert_lines.append('    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />')
+          if 'android:name="android.permission.BLUETOOTH_ADMIN"' not in text:
+              insert_lines.append('    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />')
+
           if "<queries>" not in text:
               queries_block = """    <queries>
                   <package android:name="com.whatsapp" />
                   <package android:name="com.whatsapp.w4b" />
                   <package android:name="org.telegram.messenger" />
+                  <package android:name="org.linphone" />
+                  <package android:name="com.zoiper.android.app" />
+                  <package android:name="com.zoiperpremium.android.app" />
+                  <package android:name="com.grandstream.wave" />
+                  <package android:name="com.csipsimple" />
+                  <package android:name="cz.acrobits.softphone.alien" />
+                  <intent>
+                      <action android:name="android.intent.action.DIAL" />
+                      <data android:scheme="sip" />
+                  </intent>
+                  <intent>
+                      <action android:name="android.intent.action.CALL" />
+                      <data android:scheme="sip" />
+                  </intent>
+                  <intent>
+                      <action android:name="android.intent.action.VIEW" />
+                      <data android:scheme="sip" />
+                  </intent>
               </queries>"""
               insert_lines.append(queries_block)
 
@@ -246,6 +271,7 @@ jobs:
               <service
                   android:name=".ProDialerInCallService"
                   android:permission="android.permission.BIND_INCALL_SERVICE"
+                  android:stopWithTask="false"
                   android:exported="true">
                   <meta-data
                       android:name="android.telecom.IN_CALL_SERVICE_UI"
@@ -253,7 +279,10 @@ jobs:
                   <intent-filter>
                       <action android:name="android.telecom.InCallService" />
                   </intent-filter>
-              </service>"""
+              </service>
+              <receiver
+                  android:name=".ProDialerCallActionReceiver"
+                  android:exported="false" />"""
 
           if "ProDialerInCallService" not in text and "</application>" in text:
               text = text.replace("</application>", incall_service + "\n    </application>", 1)

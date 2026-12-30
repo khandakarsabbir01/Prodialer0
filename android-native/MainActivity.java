@@ -6,6 +6,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowManager;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -18,6 +19,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ProDialerNativePlugin.class);
         super.onCreate(savedInstanceState);
+        applyCallWakeFlags(getIntent());
 
         Window window = getWindow();
         if (window != null) {
@@ -36,6 +38,33 @@ public class MainActivity extends BridgeActivity {
                 });
                 ViewCompat.requestApplyInsets(content);
             }
+        }
+    }
+
+    public void applyCallWakeFlags(Intent intent) {
+        boolean fromCall = intent != null && intent.getBooleanExtra(ProDialerInCallService.EXTRA_FROM_INCALL, false);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(fromCall);
+                setTurnScreenOn(fromCall);
+            }
+            Window window = getWindow();
+            if (window != null) {
+                if (fromCall) {
+                    window.addFlags(
+                        WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON |
+                        WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
+                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                    );
+                } else {
+                    window.clearFlags(
+                        WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON |
+                        WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
+                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                    );
+                }
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -66,5 +95,6 @@ public class MainActivity extends BridgeActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        applyCallWakeFlags(intent);
     }
 }

@@ -160,6 +160,7 @@ export interface ActiveCall {
   hold: boolean;
   bluetooth: boolean;
   recording: boolean;
+  isNativeCall?: boolean;
 }
 
 export interface AppSettings {

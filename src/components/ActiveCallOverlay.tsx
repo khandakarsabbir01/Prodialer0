@@ -31,6 +31,7 @@ interface ActiveCallOverlayProps {
   onToggleHold: () => void;
   onToggleBluetooth: () => void;
   onToggleRecording: () => void;
+  onDtmf?: (digit: string) => void;
 }
 
 const IN_CALL_DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
@@ -50,6 +51,7 @@ export function ActiveCallOverlay({
   onToggleHold,
   onToggleBluetooth,
   onToggleRecording,
+  onDtmf,
 }: ActiveCallOverlayProps) {
   const [elapsed, setElapsed] = useState(0);
   const [ringElapsed, setRingElapsed] = useState(0);
@@ -71,6 +73,7 @@ export function ActiveCallOverlay({
 
   const handleDtmf = (digit: string) => {
     if (dtmfEnabled) playDtmfTone(digit);
+    onDtmf?.(digit);
     setDtmfBuffer((prev) => (prev + digit).slice(-14));
   };
 

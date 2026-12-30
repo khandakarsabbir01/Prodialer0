@@ -80,16 +80,26 @@ import {
   nativeOpenAutostartSettings,
   nativeOpenDefaultDialerPrompt,
   nativeOpenOverlayAndLockScreenSettings,
+  nativeAnswerCall,
+  nativeGetActiveCall,
+  nativeHangupCall,
   nativePickSystemRingtone,
   nativePlaceCall,
   nativePlaceSipCall,
   nativePlayRingtone,
+  nativeRejectCall,
   nativeRequestBatteryOptimization,
   nativeRequestPermissions,
+  nativeSendDtmf,
   nativeSendSms,
+  nativeSetCallHold,
+  nativeSetCallMuted,
+  nativeSetCallSpeaker,
   nativeSetSystemBarsTheme,
   nativeStopRingtone,
   nativeUpdateSipStatusNotification,
+  subscribeNativeCallState,
+  type NativeCallStateEvent,
   type NativeDeviceInfo,
   type NativePermissionStatus,
 } from './utils/nativeBridge';
@@ -179,7 +189,14 @@ export default function App() {
     number: string;
     contact?: Contact;
   } | null>(null);
+  const [sipUnavailablePrompt, setSipUnavailablePrompt] = useState<{
+    number: string;
+    sipName: string;
+    contact?: Contact;
+  } | null>(null);
   const [rememberDefaultSimGlobal, setRememberDefaultSimGlobal] = useState(false);
+  const contactsRef = useRef<Contact[]>(contacts);
+  contactsRef.current = contacts;
   const sipAccountsRef = useRef<SipAccount[]>(sipAccounts);
   sipAccountsRef.current = sipAccounts;
   const [autostartConfirmed, setAutostartConfirmed] = useState<boolean>(() => {
@@ -609,21 +626,27 @@ export default function App() {
           }
         }
 
-        // On Android APK, try handing off to a native SIP/VoIP handler app first
+        // On Android APK, try handing off to a real third-party SIP/VoIP app first.
+        // Never show a fake connected call timer on Android when no SIP app/engine exists.
         if (isNativeAndroid()) {
           const activeSip = sipAccounts.find((s) => s.id === finalAccount.id) ?? sipAcc;
           void nativePlaceSipCall(clean, activeSip.domain).then((res) => {
             if (res.launched) {
-              pushToast(`Handing SIP call to ${activeSip.name}...`, 'info');
-            } else {
               pushToast(
                 settings.language === 'bn'
-                  ? 'সরাসরি SIP ভয়েস কলের জন্য ফোনে কোনো SIP অ্যাপ (যেমন Linphone/Zoiper) পাওয়া যায়নি — বিল্ট-ইন SIP অডিও ইঞ্জিন ছাড়া প্রিভিউ স্ক্রিন দেখানো হচ্ছে।'
-                  : 'No native SIP voice app found on phone (e.g. Linphone/Zoiper). Showing call screen preview.',
-                'warning'
+                  ? `${activeSip.name} কলটি ইনস্টল থাকা SIP অ্যাপে খোলা হচ্ছে...`
+                  : `Opening SIP call via installed SIP app...`,
+                'info'
               );
+            } else {
+              setSipUnavailablePrompt({
+                number: clean,
+                sipName: activeSip.name,
+                contact,
+              });
             }
           });
+          return;
         } else if (sipAcc.status !== 'registered') {
           pushToast(
             `${sipAcc.name} server not verified yet (${sipAcc.lastError || 'Offline'}).`,
@@ -720,9 +743,59 @@ export default function App() {
     ]
   );
 
+  // Sync real Android Telecom calls (via ProDialerInCallService) into ActiveCallOverlay
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    const applyNativeEvent = (ev: NativeCallStateEvent) => {
+      if (!ev || !ev.active || ev.phase === 'ended') {
+        setActiveCall((prev) => (prev?.isNativeCall ? null : prev));
+        return;
+      }
+      const num = ev.number?.trim() || '';
+      const matched = num
+        ? contactsRef.current.find((c) => normalizePhone(c.phone) === normalizePhone(num))
+        : undefined;
+      const callerName = matched?.name || ev.displayName?.trim() || (num ? 'Unknown Number' : 'Phone Call');
+      setActiveCall((prev) => ({
+        id: ev.callId || prev?.id || generateId('nat'),
+        direction: ev.direction === 'outgoing' ? 'outgoing' : 'incoming',
+        phase:
+          ev.phase === 'ringing' || ev.phase === 'active' || ev.phase === 'connecting'
+            ? ev.phase
+            : 'connecting',
+        callerName,
+        phoneNumber: num || prev?.phoneNumber || 'Private Number',
+        contactId: matched?.id,
+        accountId: 'sim-1',
+        accountLabel: 'SIM Call',
+        accountKind: 'sim',
+        ringStartedAt: ev.ringStartedAt || prev?.ringStartedAt || Date.now(),
+        startedAt: ev.startedAt && ev.startedAt > 0 ? ev.startedAt : ev.phase === 'active' ? prev?.startedAt || Date.now() : null,
+        muted: Boolean(ev.muted),
+        speaker: Boolean(ev.speaker),
+        hold: Boolean(ev.hold),
+        bluetooth: prev?.bluetooth ?? false,
+        recording: false,
+        isNativeCall: true,
+      }));
+    };
+
+    const unsubscribe = subscribeNativeCallState(applyNativeEvent);
+    void nativeGetActiveCall().then((snap) => {
+      if (snap && snap.active) {
+        applyNativeEvent(snap);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
   const handleAnswerCall = () => {
     stopIncomingRingtone();
     void nativeStopRingtone();
+    if (activeCall?.isNativeCall) {
+      void nativeAnswerCall();
+      return;
+    }
     setActiveCall((prev) =>
       prev ? { ...prev, phase: 'active', startedAt: Date.now() } : null
     );
@@ -731,6 +804,10 @@ export default function App() {
   const handleRejectCall = () => {
     stopIncomingRingtone();
     void nativeStopRingtone();
+    if (activeCall?.isNativeCall) {
+      void nativeRejectCall();
+      return;
+    }
     if (activeCall) {
       appendCallRecord(activeCall, 'rejected', 0);
       pushToast(`Rejected call from ${activeCall.callerName}`, 'info');
@@ -744,6 +821,10 @@ export default function App() {
     if (callConnectTimerRef.current) {
       window.clearTimeout(callConnectTimerRef.current);
       callConnectTimerRef.current = null;
+    }
+    if (activeCall?.isNativeCall) {
+      void nativeHangupCall();
+      return;
     }
     if (activeCall) {
       const duration = activeCall.startedAt
@@ -1799,21 +1880,38 @@ export default function App() {
           onAnswer={handleAnswerCall}
           onReject={handleRejectCall}
           onHangup={handleHangupCall}
-          onToggleMute={() =>
-            setActiveCall((p) => (p ? { ...p, muted: !p.muted } : null))
-          }
-          onToggleSpeaker={() =>
-            setActiveCall((p) => (p ? { ...p, speaker: !p.speaker } : null))
-          }
-          onToggleHold={() =>
-            setActiveCall((p) => (p ? { ...p, hold: !p.hold } : null))
-          }
+          onToggleMute={() => {
+            if (activeCall.isNativeCall) {
+              void nativeSetCallMuted(!activeCall.muted);
+              return;
+            }
+            setActiveCall((p) => (p ? { ...p, muted: !p.muted } : null));
+          }}
+          onToggleSpeaker={() => {
+            if (activeCall.isNativeCall) {
+              void nativeSetCallSpeaker(!activeCall.speaker);
+              return;
+            }
+            setActiveCall((p) => (p ? { ...p, speaker: !p.speaker } : null));
+          }}
+          onToggleHold={() => {
+            if (activeCall.isNativeCall) {
+              void nativeSetCallHold(!activeCall.hold);
+              return;
+            }
+            setActiveCall((p) => (p ? { ...p, hold: !p.hold } : null));
+          }}
           onToggleBluetooth={() =>
             setActiveCall((p) => (p ? { ...p, bluetooth: !p.bluetooth } : null))
           }
           onToggleRecording={() =>
             setActiveCall((p) => (p ? { ...p, recording: !p.recording } : null))
           }
+          onDtmf={(digit) => {
+            if (activeCall.isNativeCall) {
+              void nativeSendDtmf(digit);
+            }
+          }}
         />
       )}
 
@@ -1933,6 +2031,73 @@ export default function App() {
                 Set as default SIM for future calls
               </span>
             </label>
+          </div>
+        </div>
+      )}
+
+      {/* Honest SIP VoIP Engine Unavailable Sheet (Android APK) */}
+      {sipUnavailablePrompt && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="SIP call unavailable"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9]">
+                  {settings.language === 'bn'
+                    ? 'SIP ভয়েস কল চালু নেই'
+                    : 'SIP voice app required'}
+                </h3>
+                <p className="text-xs font-mono text-[#52647D] dark:text-[#94A3B8] mt-0.5">
+                  {sipUnavailablePrompt.number} · {sipUnavailablePrompt.sipName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSipUnavailablePrompt(null)}
+                className="w-9 h-9 rounded-full flex items-center justify-center text-[#52647D] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed text-[#52647D] dark:text-[#CBD5E1]">
+              {settings.language === 'bn'
+                ? 'ProDialer-এর ভেতরে এখনো বিল্ট-ইন SIP ভয়েস ইঞ্জিন (PJSIP/Linphone SDK) নেই এবং আপনার ফোনে কোনো SIP অ্যাপ (যেমন Linphone বা Zoiper) ইনস্টল পাওয়া যায়নি। আপনি চাইলে এখনই সিম দিয়ে কল করতে পারেন।'
+                : 'ProDialer does not yet include a built-in SIP audio engine (PJSIP/Linphone SDK), and no SIP app (like Linphone or Zoiper) was found on this phone. You can call this number via SIM instead.'}
+            </p>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = sipUnavailablePrompt;
+                  setSipUnavailablePrompt(null);
+                  const fallbackSim =
+                    settings.defaultSimId !== 'ask' &&
+                    simAccounts.some((s) => s.id === settings.defaultSimId && s.enabled)
+                      ? settings.defaultSimId
+                      : simAccounts.find((s) => s.enabled)?.id ?? 'sim-1';
+                  handlePlaceCall(target.number, fallbackSim, target.contact);
+                }}
+                className="w-full h-12 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+              >
+                <Phone className="w-4 h-4" />
+                {settings.language === 'bn' ? 'সিম দিয়ে কল করুন' : 'Call via SIM'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSipUnavailablePrompt(null);
+                  setActiveView('settings');
+                }}
+                className="w-full h-11 rounded-2xl bg-[#F4F7FB] dark:bg-[#111D33] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[#0B1526] dark:text-[#F1F5F9] text-xs font-semibold transition-colors"
+              >
+                {settings.language === 'bn' ? 'SIP সেটিংস দেখুন' : 'Open SIP Settings'}
+              </button>
+            </div>
           </div>
         </div>
       )}

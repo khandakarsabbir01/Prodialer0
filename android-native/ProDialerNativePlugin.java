@@ -17,6 +17,8 @@ import android.os.PowerManager;
 import android.provider.CallLog;
 import android.provider.ContactsContract;
 import android.provider.Settings;
+import android.content.pm.ResolveInfo;
+import android.telecom.PhoneAccount;
 import android.telecom.PhoneAccountHandle;
 import android.telecom.TelecomManager;
 import android.telephony.SmsManager;
@@ -122,6 +124,46 @@ public class ProDialerNativePlugin extends Plugin {
     private Ringtone activeRingtone = null;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Runnable stopRingtoneRunnable = null;
+
+    @Override
+    public void load() {
+        super.load();
+        ProDialerInCallService.setListener(this::emitNativeCallSnapshot);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        ProDialerInCallService.setListener(null);
+        super.handleOnDestroy();
+    }
+
+    private JSObject snapshotToJs(ProDialerInCallService.CallSnapshot snap) {
+        JSObject obj = new JSObject();
+        if (snap == null) {
+            obj.put("active", false);
+            obj.put("phase", "ended");
+            return obj;
+        }
+        obj.put("active", snap.active);
+        obj.put("callId", snap.callId != null ? snap.callId : "");
+        obj.put("phase", snap.phase != null ? snap.phase : "ended");
+        obj.put("direction", snap.direction != null ? snap.direction : "incoming");
+        obj.put("number", snap.number != null ? snap.number : "");
+        obj.put("displayName", snap.displayName != null ? snap.displayName : "");
+        obj.put("ringStartedAt", snap.ringStartedAt);
+        obj.put("startedAt", snap.startedAt);
+        obj.put("muted", snap.muted);
+        obj.put("speaker", snap.speaker);
+        obj.put("hold", snap.hold);
+        return obj;
+    }
+
+    private void emitNativeCallSnapshot(ProDialerInCallService.CallSnapshot snap) {
+        if (snap != null && !snap.active && getActivity() instanceof MainActivity) {
+            ((MainActivity) getActivity()).applyCallWakeFlags(null);
+        }
+        notifyListeners("nativeCallState", snapshotToJs(snap), true);
+    }
 
     private boolean hasPerm(String permission) {
         Context ctx = getContext();
@@ -1455,6 +1497,126 @@ public class ProDialerNativePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getActiveNativeCall(PluginCall call) {
+        ProDialerInCallService.CallSnapshot snap = ProDialerInCallService.getLatestSnapshot();
+        call.resolve(snapshotToJs(snap));
+    }
+
+    @PluginMethod
+    public void answerNativeCall(PluginCall call) {
+        JSObject res = new JSObject();
+        res.put("ok", ProDialerInCallService.answerCurrentCall());
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void rejectNativeCall(PluginCall call) {
+        JSObject res = new JSObject();
+        res.put("ok", ProDialerInCallService.rejectCurrentCall());
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void hangupNativeCall(PluginCall call) {
+        JSObject res = new JSObject();
+        res.put("ok", ProDialerInCallService.hangupCurrentCall());
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void setNativeCallMuted(PluginCall call) {
+        boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
+        JSObject res = new JSObject();
+        res.put("ok", ProDialerInCallService.setCallMuted(muted));
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void setNativeCallSpeaker(PluginCall call) {
+        boolean speaker = Boolean.TRUE.equals(call.getBoolean("speaker", false));
+        JSObject res = new JSObject();
+        res.put("ok", ProDialerInCallService.setCallSpeaker(speaker));
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void setNativeCallHold(PluginCall call) {
+        boolean hold = Boolean.TRUE.equals(call.getBoolean("hold", false));
+        JSObject res = new JSObject();
+        res.put("ok", ProDialerInCallService.setCallHold(hold));
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void sendNativeDtmf(PluginCall call) {
+        String digit = call.getString("digit", "");
+        JSObject res = new JSObject();
+        res.put("ok", ProDialerInCallService.playDtmf(digit));
+        call.resolve(res);
+    }
+
+    private boolean isSystemDialerOrSelfPackage(String pkg, String selfPkg) {
+        if (pkg == null || pkg.isEmpty()) return true;
+        if (pkg.equals(selfPkg)) return true;
+        String lower = pkg.toLowerCase(Locale.US);
+        return lower.equals("com.android.server.telecom")
+            || lower.equals("com.android.phone")
+            || lower.equals("com.android.dialer")
+            || lower.equals("com.google.android.dialer")
+            || lower.equals("com.android.incallui")
+            || lower.equals("com.miui.phone")
+            || lower.equals("com.samsung.android.incallui")
+            || lower.equals("com.samsung.android.dialer")
+            || lower.contains(".telecom")
+            || lower.contains(".incallui");
+    }
+
+    private boolean hasTelecomSipAccount(Context ctx) {
+        try {
+            TelecomManager tm = (TelecomManager) ctx.getSystemService(Context.TELECOM_SERVICE);
+            if (tm == null) return false;
+            if (!hasPerm(Manifest.permission.READ_PHONE_STATE)) return false;
+            List<PhoneAccountHandle> handles = tm.getCallCapablePhoneAccounts();
+            if (handles == null) return false;
+            for (PhoneAccountHandle handle : handles) {
+                PhoneAccount acct = tm.getPhoneAccount(handle);
+                if (acct != null && acct.supportsUriScheme(PhoneAccount.SCHEME_SIP)) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private boolean tryLaunchThirdPartySipIntent(Context ctx, String action, Uri sipUri) {
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            if (pm == null) return false;
+            Intent probe = new Intent(action, sipUri);
+            List<ResolveInfo> resolved = pm.queryIntentActivities(probe, 0);
+            if (resolved == null || resolved.isEmpty()) return false;
+            String selfPkg = ctx.getPackageName();
+            for (ResolveInfo info : resolved) {
+                if (info == null || info.activityInfo == null) continue;
+                String pkg = info.activityInfo.packageName;
+                if (isSystemDialerOrSelfPackage(pkg, selfPkg)) continue;
+                Intent launch = new Intent(action, sipUri);
+                launch.setComponent(new ComponentName(pkg, info.activityInfo.name));
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    ctx.startActivity(launch);
+                    return true;
+                } catch (Exception ignored) {
+                    // Try next matching SIP app
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    @PluginMethod
     public void placeSipCall(PluginCall call) {
         String rawNumber = call.getString("number", "").trim();
         String domain = call.getString("domain", "").trim();
@@ -1474,45 +1636,32 @@ public class ProDialerNativePlugin extends Plugin {
         Uri sipUri = Uri.parse("sip:" + Uri.encode(target, "@.+:-_"));
 
         try {
-            if (hasPerm(Manifest.permission.CALL_PHONE)) {
+            // 1. Prefer a real third-party SIP app (e.g. Linphone, Zoiper, GS Wave).
+            //    Explicitly exclude system Telecom/Dialer so Android never pops up
+            //    "Can't place call because there are no calling accounts which support calls of this type."
+            if (tryLaunchThirdPartySipIntent(ctx, Intent.ACTION_CALL, sipUri)
+                || tryLaunchThirdPartySipIntent(ctx, Intent.ACTION_DIAL, sipUri)
+                || tryLaunchThirdPartySipIntent(ctx, Intent.ACTION_VIEW, sipUri)) {
+                JSObject res = new JSObject();
+                res.put("launched", true);
+                res.put("mode", "third_party_sip_app");
+                call.resolve(res);
+                return;
+            }
+
+            // 2. Only fall back to Android Telecom ACTION_CALL if a real SIP PhoneAccount exists.
+            if (hasPerm(Manifest.permission.CALL_PHONE) && hasTelecomSipAccount(ctx)) {
                 try {
                     Intent callIntent = new Intent(Intent.ACTION_CALL, sipUri);
                     callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     ctx.startActivity(callIntent);
                     JSObject res = new JSObject();
                     res.put("launched", true);
-                    res.put("mode", "sip_call");
+                    res.put("mode", "telecom_sip");
                     call.resolve(res);
                     return;
-                } catch (android.content.ActivityNotFoundException | SecurityException ignored) {
-                    // Fall through to ACTION_DIAL / ACTION_VIEW
+                } catch (Exception ignored) {
                 }
-            }
-
-            try {
-                Intent dialIntent = new Intent(Intent.ACTION_DIAL, sipUri);
-                dialIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(dialIntent);
-                JSObject res = new JSObject();
-                res.put("launched", true);
-                res.put("mode", "sip_dial");
-                call.resolve(res);
-                return;
-            } catch (android.content.ActivityNotFoundException ignored) {
-                // Fall through to ACTION_VIEW
-            }
-
-            try {
-                Intent viewIntent = new Intent(Intent.ACTION_VIEW, sipUri);
-                viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(viewIntent);
-                JSObject res = new JSObject();
-                res.put("launched", true);
-                res.put("mode", "sip_view");
-                call.resolve(res);
-                return;
-            } catch (android.content.ActivityNotFoundException ignored) {
-                // No SIP handler installed
             }
 
             JSObject res = new JSObject();
