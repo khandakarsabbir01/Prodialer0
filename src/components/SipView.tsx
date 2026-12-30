@@ -3,8 +3,6 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
-  Eye,
-  EyeOff,
   Loader2,
   Lock,
   Pencil,
@@ -13,15 +11,14 @@ import {
   ShieldCheck,
   Trash2,
   WifiOff,
-  X,
 } from 'lucide-react';
 import type {
   RoutingRules,
   SipAccount,
   SipRegistrationStatus,
-  TransportProtocol,
 } from '../types/prodialer';
 import type { Translations } from '../data/i18n';
+import { SipAccountModal } from './SipAccountModal';
 
 interface SipViewProps {
   t: Translations;
@@ -37,36 +34,6 @@ interface SipViewProps {
   onUpdateRouting: (rules: RoutingRules) => void;
   onTestFailover: () => void;
 }
-
-interface SipFormState {
-  name: string;
-  username: string;
-  password: string;
-  domain: string;
-  serverProxy: string;
-  port: string;
-  transport: TransportProtocol;
-  stunServer: string;
-  backupProxy: string;
-  priority: string;
-  enabled: boolean;
-  supportsSms: boolean;
-}
-
-const DEFAULT_SIP_FORM: SipFormState = {
-  name: '',
-  username: '',
-  password: '',
-  domain: '',
-  serverProxy: '',
-  port: '5061',
-  transport: 'TLS',
-  stunServer: 'stun:stun.l.google.com:19302',
-  backupProxy: '',
-  priority: '5',
-  enabled: true,
-  supportsSms: false,
-};
 
 export function SipView({
   t,
@@ -85,9 +52,6 @@ export function SipView({
   const [activeSubTab, setActiveSubTab] = useState<'accounts' | 'routing'>('accounts');
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<SipAccount | null>(null);
-  const [showPassword, setShowPassword] = useState(false);
-  const [form, setForm] = useState<SipFormState>(DEFAULT_SIP_FORM);
-  const [formError, setFormError] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const sortedAccounts = [...sipAccounts].sort((a, b) => a.priority - b.priority);
@@ -134,84 +98,12 @@ export function SipView({
 
   const openAdd = () => {
     setEditing(null);
-    setShowPassword(false);
-    setForm({
-      ...DEFAULT_SIP_FORM,
-      name: `SIP ${sipAccounts.length + 1} – Custom`,
-      priority: String(sipAccounts.length + 1),
-    });
-    setFormError('');
     setShowForm(true);
   };
 
   const openEdit = (acc: SipAccount) => {
     setEditing(acc);
-    setShowPassword(false);
-    setForm({
-      name: acc.name,
-      username: acc.username,
-      password: acc.password,
-      domain: acc.domain,
-      serverProxy: acc.serverProxy,
-      port: String(acc.port),
-      transport: acc.transport,
-      stunServer: acc.stunServer,
-      backupProxy: acc.backupProxy,
-      priority: String(acc.priority),
-      enabled: acc.enabled,
-      supportsSms: acc.supportsSms,
-    });
-    setFormError('');
     setShowForm(true);
-  };
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const portNum = Number(form.port);
-    const priorityNum = Number(form.priority);
-    if (!form.name.trim() || !form.username.trim() || !form.domain.trim()) {
-      setFormError('Account name, username, and domain are required.');
-      return;
-    }
-    if (Number.isNaN(portNum) || portNum < 1 || portNum > 65535) {
-      setFormError('SIP Port must be between 1 and 65535.');
-      return;
-    }
-
-    if (editing) {
-      onUpdateSip({
-        ...editing,
-        name: form.name.trim(),
-        username: form.username.trim(),
-        password: form.password,
-        domain: form.domain.trim(),
-        serverProxy: form.serverProxy.trim() || form.domain.trim(),
-        port: portNum,
-        transport: form.transport,
-        stunServer: form.stunServer.trim(),
-        backupProxy: form.backupProxy.trim(),
-        priority: Number.isNaN(priorityNum) ? editing.priority : Math.max(1, priorityNum),
-        enabled: form.enabled,
-        supportsSms: form.supportsSms,
-      });
-    } else {
-      onAddSip({
-        name: form.name.trim(),
-        username: form.username.trim(),
-        password: form.password,
-        domain: form.domain.trim(),
-        serverProxy: form.serverProxy.trim() || form.domain.trim(),
-        port: portNum,
-        transport: form.transport,
-        stunServer: form.stunServer.trim(),
-        backupProxy: form.backupProxy.trim(),
-        priority: Number.isNaN(priorityNum) ? sipAccounts.length + 1 : Math.max(1, priorityNum),
-        enabled: form.enabled,
-        supportsSms: form.supportsSms,
-      });
-    }
-    setShowForm(false);
-    setEditing(null);
   };
 
   const primaryAcc = sipAccounts.find((a) => a.id === routingRules.primarySipId);
@@ -574,223 +466,17 @@ export function SipView({
         </div>
       )}
 
-      {/* Add / Edit SIP Modal */}
-      {showForm && (
-        <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <form
-            onSubmit={handleSubmit}
-            className="w-full max-w-xl bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-6 space-y-4 max-h-[92vh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-[#0B1526] dark:text-[#F1F5F9]">
-                {editing ? 'Edit SIP Account' : t.sip.addAccount}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowForm(false)}
-                className="min-w-[38px] min-h-[38px] rounded-lg flex items-center justify-center text-[#52647D] dark:text-[#94A3B8] hover:bg-[#EBF1F8] dark:hover:bg-[#111D33]"
-                aria-label="Close"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {formError && (
-              <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{formError}</p>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
-                  Account Name *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm text-[#0B1526] dark:text-[#F1F5F9]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
-                  SIP Username *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={form.username}
-                  onChange={(e) => setForm({ ...form, username: e.target.value })}
-                  className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm font-mono text-[#0B1526] dark:text-[#F1F5F9]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
-                  SIP Password
-                </label>
-                <div className="relative">
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={form.password}
-                    onChange={(e) => setForm({ ...form, password: e.target.value })}
-                    className="w-full h-11 pl-3 pr-10 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm font-mono text-[#0B1526] dark:text-[#F1F5F9]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-[#52647D] dark:text-[#94A3B8]"
-                    aria-label="Toggle password visibility"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
-                  SIP Domain *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={form.domain}
-                  onChange={(e) => setForm({ ...form, domain: e.target.value })}
-                  className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm font-mono text-[#0B1526] dark:text-[#F1F5F9]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
-                  Server / Proxy
-                </label>
-                <input
-                  type="text"
-                  value={form.serverProxy}
-                  onChange={(e) => setForm({ ...form, serverProxy: e.target.value })}
-                  className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm font-mono text-[#0B1526] dark:text-[#F1F5F9]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
-                  Transport Protocol
-                </label>
-                <select
-                  value={form.transport}
-                  onChange={(e) => {
-                    const protocol = e.target.value as TransportProtocol;
-                    setForm({
-                      ...form,
-                      transport: protocol,
-                      port: protocol === 'TLS' ? '5061' : '5060',
-                    });
-                  }}
-                  className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm text-[#0B1526] dark:text-[#F1F5F9]"
-                >
-                  <option value="TLS">TLS (Recommended)</option>
-                  <option value="TCP">TCP</option>
-                  <option value="UDP">UDP</option>
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
-                    Port
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={65535}
-                    value={form.port}
-                    onChange={(e) => setForm({ ...form, port: e.target.value })}
-                    className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm font-mono tabular-nums text-[#0B1526] dark:text-[#F1F5F9]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
-                    Priority
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={99}
-                    value={form.priority}
-                    onChange={(e) => setForm({ ...form, priority: e.target.value })}
-                    className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm font-mono tabular-nums text-[#0B1526] dark:text-[#F1F5F9]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
-                  STUN Server
-                </label>
-                <input
-                  type="text"
-                  value={form.stunServer}
-                  onChange={(e) => setForm({ ...form, stunServer: e.target.value })}
-                  className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm font-mono text-[#0B1526] dark:text-[#F1F5F9]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
-                  Backup Proxy
-                </label>
-                <input
-                  type="text"
-                  value={form.backupProxy}
-                  onChange={(e) => setForm({ ...form, backupProxy: e.target.value })}
-                  className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm font-mono text-[#0B1526] dark:text-[#F1F5F9]"
-                />
-              </div>
-
-              <label className="flex items-center gap-2 text-sm text-[#0B1526] dark:text-[#E2E8F0] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.enabled}
-                  onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
-                  className="w-4 h-4 accent-[#2563EB]"
-                />
-                Enable Account
-              </label>
-
-              <label className="flex items-center gap-2 text-sm text-[#0B1526] dark:text-[#E2E8F0] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.supportsSms}
-                  onChange={(e) => setForm({ ...form, supportsSms: e.target.checked })}
-                  className="w-4 h-4 accent-[#2563EB]"
-                />
-                Provider Supports SIP SMS
-              </label>
-            </div>
-
-            <div className="flex justify-end gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowForm(false)}
-                className="px-4 h-11 rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm font-medium text-[#0B1526] dark:text-[#E2E8F0]"
-              >
-                {t.common.cancel}
-              </button>
-              <button
-                type="submit"
-                className="px-5 h-11 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold"
-              >
-                {t.common.save}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      <SipAccountModal
+        open={showForm}
+        editing={editing}
+        nextPriority={sipAccounts.length + 1}
+        onClose={() => {
+          setShowForm(false);
+          setEditing(null);
+        }}
+        onSaveDraft={onAddSip}
+        onUpdateAccount={onUpdateSip}
+      />
     </div>
   );
 }

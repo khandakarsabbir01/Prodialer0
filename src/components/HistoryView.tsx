@@ -3,13 +3,16 @@ import {
   Ban,
   MessageCircle,
   MessageSquare,
+  MoreVertical,
   Phone,
   PhoneIncoming,
   PhoneMissed,
   PhoneOff,
   PhoneOutgoing,
+  RefreshCw,
   Search,
   Send,
+  SlidersHorizontal,
   Trash2,
   UserPlus,
   Wifi,
@@ -24,9 +27,29 @@ import {
   getInitials,
   normalizePhone,
 } from '../utils/format';
+import { isNativeAndroid, nativeOpenExternalApp } from '../utils/nativeBridge';
 
 type DateFilter = 'any' | 'today' | 'yesterday' | '7d' | '30d';
 type LengthFilter = 'any' | 'zero' | 'short' | 'medium' | 'long';
+
+const AVATAR_PALETTE = [
+  'bg-rose-500',
+  'bg-violet-500',
+  'bg-blue-600',
+  'bg-emerald-600',
+  'bg-amber-600',
+  'bg-teal-600',
+  'bg-indigo-600',
+  'bg-sky-600',
+];
+
+function getAvatarColor(seed: string): string {
+  let sum = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    sum += seed.charCodeAt(i);
+  }
+  return AVATAR_PALETTE[sum % AVATAR_PALETTE.length];
+}
 
 interface HistoryViewProps {
   t: Translations;
@@ -42,6 +65,7 @@ interface HistoryViewProps {
   onBlockNumber: (phone: string, label?: string) => void;
   onDeleteRecord: (id: string) => void;
   onClearHistory: () => void;
+  onRefreshHistory?: () => void;
 }
 
 export function HistoryView({
@@ -49,7 +73,6 @@ export function HistoryView({
   lang,
   callHistory,
   contacts,
-  simAccounts,
   sipAccounts,
   defaultSipId,
   onPlaceCall,
@@ -58,19 +81,14 @@ export function HistoryView({
   onBlockNumber,
   onDeleteRecord,
   onClearHistory,
+  onRefreshHistory,
 }: HistoryViewProps) {
   const [typeFilter, setTypeFilter] = useState<'all' | CallType>('all');
-  const [accountFilter, setAccountFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<DateFilter>('any');
   const [lengthFilter, setLengthFilter] = useState<LengthFilter>('any');
   const [search, setSearch] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
-
-  const accountOptions = useMemo(() => {
-    const sims = simAccounts.map((s) => ({ id: s.id, label: s.label }));
-    const sips = sipAccounts.map((s) => ({ id: s.id, label: s.shortLabel }));
-    return [...sims, ...sips];
-  }, [simAccounts, sipAccounts]);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
   const preferredSipId = useMemo(() => {
     const registered = sipAccounts.find((s) => s.id === defaultSipId && s.status === 'registered');
@@ -88,7 +106,6 @@ export function HistoryView({
 
     return callHistory.filter((rec) => {
       if (typeFilter !== 'all' && rec.type !== typeFilter) return false;
-      if (accountFilter !== 'all' && rec.accountId !== accountFilter) return false;
 
       if (dateFilter !== 'any') {
         const ts = new Date(rec.timestamp).getTime();
@@ -113,7 +130,7 @@ export function HistoryView({
         (digits.length > 0 && normalizePhone(rec.phoneNumber).includes(digits))
       );
     });
-  }, [callHistory, typeFilter, accountFilter, dateFilter, lengthFilter, search]);
+  }, [callHistory, typeFilter, dateFilter, lengthFilter, search]);
 
   const grouped = useMemo(() => {
     const groups: { label: string; items: CallRecord[] }[] = [];
@@ -135,7 +152,7 @@ export function HistoryView({
       case 'missed':
         return <PhoneMissed className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />;
       case 'rejected':
-        return <PhoneOff className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />;
+        return <PhoneOff className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />;
     }
   };
 
@@ -147,136 +164,139 @@ export function HistoryView({
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-4">
+      {/* Header: Recents / Call history + circular Refresh & Trash buttons */}
+      <div className="flex items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-[#0B1526] dark:text-[#F1F5F9]">
-            {t.history.title}
+          <h1 className="text-[28px] font-bold tracking-tight leading-tight text-[#0B1526] dark:text-[#F1F5F9]">
+            {lang === 'bn' ? 'রিসেন্টস' : 'Recents'}
           </h1>
-          <p className="text-xs text-[#52647D] dark:text-[#94A3B8] mt-0.5 tabular-nums">
-            {filtered.length} records shown · {callHistory.filter((r) => r.type === 'missed').length} missed
+          <p className="text-xs text-[#52647D] dark:text-[#94A3B8]">
+            {lang === 'bn' ? 'কল হিস্ট্রি' : 'Call history'} · {filtered.length}
           </p>
         </div>
 
-        {callHistory.length > 0 &&
-          (confirmClear ? (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmClear(false)}
-                className="px-3.5 min-h-[40px] rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-medium text-[#0B1526] dark:text-[#E2E8F0]"
-              >
-                {t.common.cancel}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onClearHistory();
-                  setConfirmClear(false);
-                }}
-                className="px-3.5 min-h-[40px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
-              >
-                Confirm Clear
-              </button>
-            </div>
-          ) : (
+        <div className="flex items-center gap-2">
+          {onRefreshHistory && (
             <button
               type="button"
-              onClick={() => setConfirmClear(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors whitespace-nowrap self-start sm:self-auto"
+              onClick={onRefreshHistory}
+              aria-label="Refresh call history"
+              className="w-10 h-10 rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[var(--pd-accent)] flex items-center justify-center hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] transition-colors"
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              {t.history.clearAll}
+              <RefreshCw className="w-4 h-4" />
             </button>
-          ))}
+          )}
+          {callHistory.length > 0 &&
+            (confirmClear ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(false)}
+                  className="px-3 h-9 rounded-full border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-semibold text-[#0B1526] dark:text-[#E2E8F0]"
+                >
+                  {t.common.cancel}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearHistory();
+                    setConfirmClear(false);
+                  }}
+                  className="px-3 h-9 rounded-full bg-rose-600 text-white text-xs font-semibold"
+                >
+                  Clear
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                aria-label={t.history.clearAll}
+                className="w-10 h-10 rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-rose-600 dark:text-rose-400 flex items-center justify-center hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            ))}
+        </div>
       </div>
 
-      {/* Filters */}
-      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-4 sm:p-5 space-y-3.5">
-        <div className="flex flex-col lg:flex-row lg:items-center gap-3">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={`${t.common.search} call history...`}
-              className="w-full h-10 pl-9 pr-3 text-sm rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[#0B1526] dark:text-[#F1F5F9] placeholder:text-[#94A3B8]"
-            />
-          </div>
+      {/* Rounded Search Input */}
+      <div className="relative">
+        <Search className="w-4 h-4 text-[#94A3B8] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <input
+          type="text"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search call history..."
+          className="w-full h-12 pl-11 pr-4 text-sm rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[#0B1526] dark:text-[#F1F5F9] placeholder:text-[#94A3B8] focus:outline-none focus:border-[var(--pd-accent)]"
+        />
+      </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <select
-              value={accountFilter}
-              onChange={(e) => setAccountFilter(e.target.value)}
-              aria-label="Filter by account"
-              className="h-10 px-3 text-xs font-medium rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[#0B1526] dark:text-[#F1F5F9]"
+      {/* Horizontal Filter Pills */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar">
+        {(['all', 'incoming', 'outgoing', 'missed', 'rejected'] as const).map((key) => {
+          const label = key === 'all' ? t.common.all : typeLabel(key);
+          const active = typeFilter === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setTypeFilter(key)}
+              className={`px-4 h-9 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 border ${
+                active
+                  ? 'bg-[var(--pd-accent)] border-[var(--pd-accent)] text-white'
+                  : 'bg-white dark:bg-[#0C1424] border-[#D8E2EE] dark:border-[#1E2E4A] text-[#334155] dark:text-[#CBD5E1]'
+              }`}
             >
-              <option value="all">Account: All</option>
-              {accountOptions.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              {label}
+            </button>
+          );
+        })}
+      </div>
 
-            <select
-              value={dateFilter}
-              onChange={(e) => setDateFilter(e.target.value as DateFilter)}
-              aria-label="Filter by date"
-              className="h-10 px-3 text-xs font-medium rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[#0B1526] dark:text-[#F1F5F9]"
-            >
-              <option value="any">Date: Any date</option>
-              <option value="today">Date: Today</option>
-              <option value="yesterday">Date: Yesterday</option>
-              <option value="7d">Date: Last 7 days</option>
-              <option value="30d">Date: Last 30 days</option>
-            </select>
+      {/* Compact Date & Length Filter Chips */}
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="inline-flex items-center gap-1.5 px-3.5 h-9 rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
+          <SlidersHorizontal className="w-3.5 h-3.5 text-[#64748B]" />
+          <select
+            value={dateFilter}
+            onChange={(e) => setDateFilter(e.target.value as DateFilter)}
+            aria-label="Filter by date"
+            className="bg-transparent focus:outline-none cursor-pointer"
+          >
+            <option value="any" className="text-[#0B1526]">Date: Any date</option>
+            <option value="today" className="text-[#0B1526]">Date: Today</option>
+            <option value="yesterday" className="text-[#0B1526]">Date: Yesterday</option>
+            <option value="7d" className="text-[#0B1526]">Date: Last 7 days</option>
+            <option value="30d" className="text-[#0B1526]">Date: Last 30 days</option>
+          </select>
+        </label>
 
-            <select
-              value={lengthFilter}
-              onChange={(e) => setLengthFilter(e.target.value as LengthFilter)}
-              aria-label="Filter by call length"
-              className="h-10 px-3 text-xs font-medium rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[#0B1526] dark:text-[#F1F5F9]"
-            >
-              <option value="any">Length: Any length</option>
-              <option value="zero">Not connected (0s)</option>
-              <option value="short">Short (&lt; 1 min)</option>
-              <option value="medium">Medium (1–5 min)</option>
-              <option value="long">Long (&gt; 5 min)</option>
-            </select>
-          </div>
-        </div>
+        <label className="inline-flex items-center gap-1.5 px-3.5 h-9 rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
+          <SlidersHorizontal className="w-3.5 h-3.5 text-[#64748B]" />
+          <select
+            value={lengthFilter}
+            onChange={(e) => setLengthFilter(e.target.value as LengthFilter)}
+            aria-label="Filter by call length"
+            className="bg-transparent focus:outline-none cursor-pointer"
+          >
+            <option value="any" className="text-[#0B1526]">Length: Any length</option>
+            <option value="zero" className="text-[#0B1526]">Not connected (0s)</option>
+            <option value="short" className="text-[#0B1526]">Short (&lt; 1 min)</option>
+            <option value="medium" className="text-[#0B1526]">Medium (1–5 min)</option>
+            <option value="long" className="text-[#0B1526]">Long (&gt; 5 min)</option>
+          </select>
+        </label>
+      </div>
 
-        <div className="flex items-center gap-1 p-1 bg-[#F4F7FB] dark:bg-[#060B14] rounded-xl overflow-x-auto">
-          {(['all', 'incoming', 'outgoing', 'missed', 'rejected'] as const).map((key) => {
-            const label = key === 'all' ? t.common.all : typeLabel(key);
-            const active = typeFilter === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setTypeFilter(key)}
-                className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 flex-1 ${
-                  active
-                    ? 'bg-[var(--pd-accent)] text-white'
-                    : 'text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white'
-                }`}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Call Cards with Quick-Action Row */}
+      {/* Grouped Call Cards with Circular Quick-Action Buttons */}
       {grouped.length === 0 ? (
-        <div className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-12 text-center text-sm text-[#52647D] dark:text-[#94A3B8]">
+        <div className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-3xl p-12 text-center text-sm text-[#52647D] dark:text-[#94A3B8]">
           {t.history.noHistory}
         </div>
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-5">
           {grouped.map((group) => (
             <div key={group.label} className="space-y-3">
               <h2 className="text-xs font-semibold text-[#52647D] dark:text-[#94A3B8] px-1">
@@ -292,94 +312,112 @@ export function HistoryView({
                   const cleanDigits = cleanDigitsForExternalApp(rec.phoneNumber);
                   const waUrl = `https://wa.me/${cleanDigits}`;
                   const tgUrl = `https://t.me/+${cleanDigits}`;
+                  const isMissedOrRejected = rec.type === 'missed' || rec.type === 'rejected';
+                  const menuOpen = openMenuId === rec.id;
 
                   return (
                     <article
                       key={rec.id}
-                      className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-4 sm:p-5 space-y-4"
+                      className="bg-white dark:bg-[#0C1424] border border-[#E2E8F0] dark:border-[#1E2E4A] rounded-[26px] p-4 space-y-3.5 shadow-xs relative"
                     >
                       <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-start gap-3.5 min-w-0">
-                          <div className="w-11 h-11 rounded-2xl bg-[#0F2744] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <div
+                            className={`w-12 h-12 rounded-full text-white text-sm font-bold flex items-center justify-center shrink-0 ${getAvatarColor(
+                              rec.callerName || rec.phoneNumber
+                            )}`}
+                          >
                             {getInitials(rec.callerName)}
                           </div>
                           <div className="min-w-0">
                             <div className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9] truncate">
                               {rec.callerName}
                             </div>
-                            <div className="text-xs font-mono tabular-nums text-[#52647D] dark:text-[#94A3B8]">
-                              {rec.phoneNumber}
-                            </div>
-                            <div className="flex items-center flex-wrap gap-1.5 text-xs mt-1 tabular-nums">
+                            <div className="flex items-center gap-1.5 text-xs mt-0.5 tabular-nums truncate">
                               {renderTypeIcon(rec.type)}
                               <span
                                 className={
-                                  rec.type === 'missed' || rec.type === 'rejected'
-                                    ? 'text-rose-600 dark:text-rose-400 font-medium'
+                                  isMissedOrRejected
+                                    ? 'text-rose-600 dark:text-rose-400 font-semibold'
                                     : rec.type === 'incoming'
-                                    ? 'text-emerald-600 dark:text-emerald-400 font-medium'
-                                    : 'text-[#0B1526] dark:text-[#E2E8F0] font-medium'
+                                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                                    : 'text-[#334155] dark:text-[#CBD5E1] font-semibold'
                                 }
                               >
-                                {typeLabel(rec.type)}
-                              </span>
-                              <span aria-hidden="true" className="text-[#94A3B8]">·</span>
-                              <span className="text-[#52647D] dark:text-[#94A3B8]">
-                                {rec.accountLabel}
+                                {typeLabel(rec.type)} · {rec.accountLabel}
                                 {rec.carrierName ? ` · ${rec.carrierName}` : ''}
                               </span>
                             </div>
-                            <div className="text-[11px] font-mono tabular-nums text-[#52647D] dark:text-[#94A3B8] mt-1">
+                            <div className="text-[11px] font-mono tabular-nums text-[#64748B] dark:text-[#94A3B8] mt-0.5">
                               {formatTimeShort(rec.timestamp)} ·{' '}
                               {rec.durationSec > 0 ? formatDuration(rec.durationSec) : 'Not connected'}
-                              {rec.ringDurationSec ? ` · rang ${rec.ringDurationSec}s` : ''}
-                              {rec.failoverNote ? ` · ${rec.failoverNote}` : ''}
                             </div>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1 shrink-0">
-                          {!matchedContact && (
-                            <button
-                              type="button"
-                              onClick={() => onQuickAddContact(rec.phoneNumber)}
-                              className="min-w-[34px] min-h-[34px] rounded-lg flex items-center justify-center text-[#52647D] dark:text-[#94A3B8] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]"
-                              title={t.contacts.addContact}
-                              aria-label="Add to contacts"
-                            >
-                              <UserPlus className="w-4 h-4" />
-                            </button>
+                        <div className="relative shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setOpenMenuId(menuOpen ? null : rec.id)}
+                            aria-label="More options"
+                            className="w-9 h-9 rounded-full flex items-center justify-center text-[#64748B] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]"
+                          >
+                            <MoreVertical className="w-4 h-4" />
+                          </button>
+
+                          {menuOpen && (
+                            <div className="absolute right-0 top-10 z-20 w-44 rounded-2xl bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] shadow-xl p-1.5 text-xs font-medium space-y-0.5">
+                              {!matchedContact && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    onQuickAddContact(rec.phoneNumber);
+                                  }}
+                                  className="w-full px-3 py-2 rounded-xl flex items-center gap-2 text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]"
+                                >
+                                  <UserPlus className="w-3.5 h-3.5" />
+                                  Save Contact
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  onBlockNumber(rec.phoneNumber, rec.callerName);
+                                }}
+                                className="w-full px-3 py-2 rounded-xl flex items-center gap-2 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30"
+                              >
+                                <Ban className="w-3.5 h-3.5" />
+                                Block Number
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  onDeleteRecord(rec.id);
+                                }}
+                                className="w-full px-3 py-2 rounded-xl flex items-center gap-2 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Delete
+                              </button>
+                            </div>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => onBlockNumber(rec.phoneNumber, rec.callerName)}
-                            className="min-w-[34px] min-h-[34px] rounded-lg flex items-center justify-center text-[#52647D] dark:text-[#94A3B8] hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/30"
-                            title="Block number"
-                            aria-label={`Block ${rec.callerName}`}
-                          >
-                            <Ban className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteRecord(rec.id)}
-                            className="min-w-[34px] min-h-[34px] rounded-lg flex items-center justify-center text-[#52647D] dark:text-[#94A3B8] hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
-                            title={t.common.delete}
-                            aria-label="Delete call record"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
                         </div>
                       </div>
 
-                      {/* Quick-Action Strip: Call, SIP, SMS, WhatsApp, Business, Telegram */}
-                      <div className="grid grid-cols-6 gap-1.5 pt-3 border-t border-[#D8E2EE] dark:border-[#1E2E4A]">
+                      {/* 6 Circular Quick-Action Buttons */}
+                      <div className="grid grid-cols-6 gap-1 pt-2 border-t border-[#F1F5F9] dark:border-[#1E2E4A]">
                         <button
                           type="button"
-                          onClick={() => onPlaceCall(rec.phoneNumber, 'sim-1', matchedContact)}
-                          className="flex flex-col items-center justify-center gap-1 py-2 rounded-xl hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] transition-colors"
+                          onClick={() => onPlaceCall(rec.phoneNumber, rec.accountId, matchedContact)}
+                          className="flex flex-col items-center gap-1.5"
                         >
-                          <Phone className="w-4 h-4 text-[var(--pd-accent)]" />
-                          <span className="text-[10px] font-medium text-[#52647D] dark:text-[#94A3B8] whitespace-nowrap">
+                          <span className="w-10 h-10 rounded-full bg-[#EFF6FF] dark:bg-[#112240] text-[#2563EB] dark:text-[#60A5FA] flex items-center justify-center">
+                            <Phone className="w-4 h-4" />
+                          </span>
+                          <span className="text-[10px] font-medium text-[#475569] dark:text-[#94A3B8]">
                             Call
                           </span>
                         </button>
@@ -387,10 +425,12 @@ export function HistoryView({
                         <button
                           type="button"
                           onClick={() => onPlaceCall(rec.phoneNumber, preferredSipId, matchedContact)}
-                          className="flex flex-col items-center justify-center gap-1 py-2 rounded-xl hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] transition-colors"
+                          className="flex flex-col items-center gap-1.5"
                         >
-                          <Wifi className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                          <span className="text-[10px] font-medium text-[#52647D] dark:text-[#94A3B8] whitespace-nowrap">
+                          <span className="w-10 h-10 rounded-full bg-[#ECFDF5] dark:bg-[#0B291D] text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                            <Wifi className="w-4 h-4" />
+                          </span>
+                          <span className="text-[10px] font-medium text-[#475569] dark:text-[#94A3B8]">
                             SIP
                           </span>
                         </button>
@@ -398,10 +438,12 @@ export function HistoryView({
                         <button
                           type="button"
                           onClick={() => onOpenSms(rec.phoneNumber, matchedContact)}
-                          className="flex flex-col items-center justify-center gap-1 py-2 rounded-xl hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] transition-colors"
+                          className="flex flex-col items-center gap-1.5"
                         >
-                          <MessageSquare className="w-4 h-4 text-[#0B1526] dark:text-[#CBD5E1]" />
-                          <span className="text-[10px] font-medium text-[#52647D] dark:text-[#94A3B8] whitespace-nowrap">
+                          <span className="w-10 h-10 rounded-full bg-[#EEF2FF] dark:bg-[#172042] text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                            <MessageSquare className="w-4 h-4" />
+                          </span>
+                          <span className="text-[10px] font-medium text-[#475569] dark:text-[#94A3B8]">
                             SMS
                           </span>
                         </button>
@@ -410,10 +452,18 @@ export function HistoryView({
                           href={waUrl}
                           target="_blank"
                           rel="noreferrer"
-                          className="flex flex-col items-center justify-center gap-1 py-2 rounded-xl hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] transition-colors"
+                          onClick={(e) => {
+                            if (isNativeAndroid()) {
+                              e.preventDefault();
+                              void nativeOpenExternalApp(waUrl, 'com.whatsapp');
+                            }
+                          }}
+                          className="flex flex-col items-center gap-1.5"
                         >
-                          <MessageCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                          <span className="text-[10px] font-medium text-[#52647D] dark:text-[#94A3B8] whitespace-nowrap">
+                          <span className="w-10 h-10 rounded-full bg-[#ECFDF5] dark:bg-[#0B291D] text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                            <MessageCircle className="w-4 h-4" />
+                          </span>
+                          <span className="text-[10px] font-medium text-[#475569] dark:text-[#94A3B8]">
                             WhatsApp
                           </span>
                         </a>
@@ -422,11 +472,18 @@ export function HistoryView({
                           href={waUrl}
                           target="_blank"
                           rel="noreferrer"
-                          title="Open in WhatsApp Business"
-                          className="flex flex-col items-center justify-center gap-1 py-2 rounded-xl hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] transition-colors"
+                          onClick={(e) => {
+                            if (isNativeAndroid()) {
+                              e.preventDefault();
+                              void nativeOpenExternalApp(waUrl, 'com.whatsapp.w4b');
+                            }
+                          }}
+                          className="flex flex-col items-center gap-1.5"
                         >
-                          <MessageCircle className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-                          <span className="text-[10px] font-medium text-[#52647D] dark:text-[#94A3B8] whitespace-nowrap">
+                          <span className="w-10 h-10 rounded-full bg-[#F0FDFA] dark:bg-[#0C292A] text-teal-600 dark:text-teal-400 flex items-center justify-center">
+                            <MessageCircle className="w-4 h-4" />
+                          </span>
+                          <span className="text-[10px] font-medium text-[#475569] dark:text-[#94A3B8]">
                             Business
                           </span>
                         </a>
@@ -435,10 +492,18 @@ export function HistoryView({
                           href={tgUrl}
                           target="_blank"
                           rel="noreferrer"
-                          className="flex flex-col items-center justify-center gap-1 py-2 rounded-xl hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] transition-colors"
+                          onClick={(e) => {
+                            if (isNativeAndroid()) {
+                              e.preventDefault();
+                              void nativeOpenExternalApp(tgUrl, 'org.telegram.messenger');
+                            }
+                          }}
+                          className="flex flex-col items-center gap-1.5"
                         >
-                          <Send className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                          <span className="text-[10px] font-medium text-[#52647D] dark:text-[#94A3B8] whitespace-nowrap">
+                          <span className="w-10 h-10 rounded-full bg-[#F0F9FF] dark:bg-[#0C2538] text-sky-600 dark:text-sky-400 flex items-center justify-center">
+                            <Send className="w-4 h-4" />
+                          </span>
+                          <span className="text-[10px] font-medium text-[#475569] dark:text-[#94A3B8]">
                             Telegram
                           </span>
                         </a>

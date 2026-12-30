@@ -11,6 +11,7 @@ import {
   Lock,
   Monitor,
   Moon,
+  Plus,
   RefreshCw,
   RotateCcw,
   Shield,
@@ -20,6 +21,7 @@ import {
   Upload,
   Voicemail,
   Volume2,
+  Wifi,
 } from 'lucide-react';
 import type {
   AccentTheme,
@@ -42,6 +44,8 @@ import { playRingtoneBurst } from '../utils/audio';
 import { COUNTRY_CODES } from '../utils/format';
 import { SettingsToolsModals, type ActiveToolModal } from './SettingsToolsModals';
 import { PWAInstallButton } from './PWAInstallButton';
+import { SipAccountModal, type SipAccountDraft } from './SipAccountModal';
+import type { NativePermissionStatus } from '../utils/nativeBridge';
 
 interface SettingsViewProps {
   t: Translations;
@@ -76,6 +80,18 @@ interface SettingsViewProps {
   lastCheckedAt: string | null;
   onCheckForUpdates: () => void;
   onApplyUpdate: () => void;
+  isNativeApp?: boolean;
+  nativePermissions?: NativePermissionStatus | null;
+  onRequestNativePermissions?: () => void;
+  onRefreshDeviceData?: () => void;
+  onOpenAppSettings?: () => void;
+  onAddSip: (draft: SipAccountDraft) => void;
+  onUpdateSip: (account: SipAccount) => void;
+  onDeleteSip: (id: string) => void;
+  onToggleEnableSip: (id: string) => void;
+  onRegisterSip: (id: string) => void;
+  onUnregisterSip: (id: string) => void;
+  onOpenBatterySetup?: () => void;
 }
 
 const ACCENT_OPTIONS: { id: AccentTheme; label: string; swatch: string }[] = [
@@ -121,10 +137,24 @@ export function SettingsView({
   lastCheckedAt,
   onCheckForUpdates,
   onApplyUpdate,
+  isNativeApp,
+  nativePermissions,
+  onRequestNativePermissions,
+  onRefreshDeviceData,
+  onOpenAppSettings,
+  onAddSip,
+  onUpdateSip,
+  onDeleteSip,
+  onToggleEnableSip,
+  onRegisterSip,
+  onUnregisterSip,
+  onOpenBatterySetup,
 }: SettingsViewProps) {
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const vcfInputRef = useRef<HTMLInputElement | null>(null);
   const [activeTool, setActiveTool] = useState<ActiveToolModal>(null);
+  const [showSipModal, setShowSipModal] = useState(false);
+  const [editingSip, setEditingSip] = useState<SipAccount | null>(null);
 
   return (
     <div className="space-y-6 max-w-4xl">
@@ -137,9 +167,86 @@ export function SettingsView({
         </p>
       </div>
 
-      {/* Default Phone App / Install as Phone App */}
-      <section>
-        <PWAInstallButton variant="card" />
+      {/* Default Phone App / Android Native Permissions */}
+      <section className="space-y-4">
+        {isNativeApp ? (
+          <div className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
+                  Android Device Access
+                </h2>
+                <p className="text-xs text-[#52647D] dark:text-[#94A3B8] mt-0.5">
+                  Allow access so ProDialer can display your phone contacts, call history, SIM cards, and place real calls.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              {(
+                [
+                  { label: 'Contacts', ok: Boolean(nativePermissions?.contacts) },
+                  { label: 'Call Log', ok: Boolean(nativePermissions?.callLog) },
+                  { label: 'Phone / SIM', ok: Boolean(nativePermissions?.phone) },
+                  { label: 'SMS', ok: Boolean(nativePermissions?.sms) },
+                ] as const
+              ).map((item) => (
+                <div
+                  key={item.label}
+                  className={`rounded-xl px-3 py-2 border font-medium ${
+                    item.ok
+                      ? 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                      : 'border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {item.label}: {item.ok ? 'Allowed' : 'Needed'}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {onRequestNativePermissions && (
+                <button
+                  type="button"
+                  onClick={onRequestNativePermissions}
+                  className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl bg-[var(--pd-accent)] hover:bg-[var(--pd-accent-hover)] text-white text-xs font-semibold"
+                >
+                  Allow Permissions
+                </button>
+              )}
+              {onRefreshDeviceData && (
+                <button
+                  type="button"
+                  onClick={onRefreshDeviceData}
+                  className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-semibold text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Sync Phone Data
+                </button>
+              )}
+              {onOpenAppSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenAppSettings}
+                  className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-semibold text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]"
+                >
+                  App Settings
+                </button>
+              )}
+              {onOpenBatterySetup && (
+                <button
+                  type="button"
+                  onClick={onOpenBatterySetup}
+                  className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                >
+                  Background & Battery Setup
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <PWAInstallButton variant="card" />
+        )}
       </section>
 
       {/* Appearance & Language */}
@@ -425,22 +532,147 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* SIP Engine & Diagnostics */}
-      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-2">
-        <div className="flex items-center justify-between gap-3 mb-1">
-          <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
-            {t.settings.sipEngine}
-          </h2>
-          <button
-            type="button"
-            onClick={onOpenSip}
-            className="text-xs font-semibold text-[var(--pd-accent)] hover:underline whitespace-nowrap"
-          >
-            Manage ({sipAccounts.filter((s) => s.status === 'registered').length}/{sipAccounts.length})
-          </button>
+      {/* SIP Accounts & Engine */}
+      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
+              SIP Accounts
+            </h2>
+            <p className="text-xs text-[#52647D] dark:text-[#94A3B8] tabular-nums">
+              {sipAccounts.filter((s) => s.status === 'registered').length}/{sipAccounts.length} registered
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingSip(null);
+                setShowSipModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 h-9 rounded-full bg-[var(--pd-accent)] hover:bg-[var(--pd-accent-hover)] text-white text-xs font-semibold whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add SIP
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSip}
+              className="text-xs font-semibold text-[var(--pd-accent)] hover:underline whitespace-nowrap"
+            >
+              Failover →
+            </button>
+          </div>
         </div>
 
-        <div className="divide-y divide-[#D8E2EE] dark:divide-[#1E2E4A]">
+        {/* Inline SIP Account Cards */}
+        <div className="space-y-2.5">
+          {sipAccounts.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[#CBD5E1] dark:border-[#1E2E4A] p-5 text-center text-xs text-[#52647D] dark:text-[#94A3B8]">
+              No SIP accounts added yet. Tap Add SIP to configure one.
+            </div>
+          ) : (
+            sipAccounts.map((acc) => {
+              const isReg = acc.status === 'registered';
+              return (
+                <div
+                  key={acc.id}
+                  className="rounded-2xl bg-[#F4F7FB] dark:bg-[#111D33] border border-[#D8E2EE] dark:border-[#1E2E4A] p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                          isReg
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-white dark:bg-[#0C1424] text-[#52647D] dark:text-[#94A3B8]'
+                        }`}
+                      >
+                        <Wifi className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-[#0B1526] dark:text-[#F1F5F9] truncate">
+                          {acc.name}
+                        </div>
+                        <div className="text-xs font-mono text-[#52647D] dark:text-[#94A3B8] truncate">
+                          {acc.username}@{acc.domain} · {acc.transport}
+                        </div>
+                      </div>
+                    </div>
+
+                    <input
+                      type="checkbox"
+                      checked={acc.enabled}
+                      onChange={() => onToggleEnableSip(acc.id)}
+                      aria-label={`Enable ${acc.name}`}
+                      className="w-5 h-5 accent-[var(--pd-accent)] shrink-0"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#D8E2EE] dark:border-[#1E2E4A] text-xs">
+                    <span
+                      className={`font-semibold ${
+                        isReg
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : acc.status === 'failed'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-[#52647D] dark:text-[#94A3B8]'
+                      }`}
+                    >
+                      {isReg
+                        ? 'Registered'
+                        : acc.status === 'registering' || acc.status === 'connecting'
+                        ? 'Connecting...'
+                        : acc.status === 'failed'
+                        ? 'Failed'
+                        : 'Unregistered'}
+                    </span>
+
+                    <div className="flex items-center gap-3">
+                      {isReg ? (
+                        <button
+                          type="button"
+                          onClick={() => onUnregisterSip(acc.id)}
+                          className="font-semibold text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white"
+                        >
+                          Unregister
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={!acc.enabled}
+                          onClick={() => onRegisterSip(acc.id)}
+                          className="font-semibold text-emerald-600 dark:text-emerald-400 disabled:opacity-40"
+                        >
+                          Register
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingSip(acc);
+                          setShowSipModal(true);
+                        }}
+                        className="font-semibold text-[var(--pd-accent)]"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteSip(acc.id)}
+                        className="font-semibold text-rose-600 dark:text-rose-400"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="divide-y divide-[#D8E2EE] dark:divide-[#1E2E4A] border-t border-[#D8E2EE] dark:border-[#1E2E4A]">
           <SettingToggle
             label="Background push"
             description="Use high-priority FCM push notifications to wake SIP accounts."
@@ -486,6 +718,14 @@ export function SettingsView({
             subtitle="Inspect network, session lock, encryption, and failover readiness"
             onClick={() => setActiveTool('diagnostics')}
           />
+          {onOpenBatterySetup && (
+            <ActionRow
+              icon={<Shield className="w-4 h-4 text-[var(--pd-accent)]" />}
+              title="Background & battery setup"
+              subtitle="Autostart, No restrictions battery, and Lock Screen pop-ups"
+              onClick={onOpenBatterySetup}
+            />
+          )}
         </div>
       </section>
 
@@ -806,6 +1046,18 @@ export function SettingsView({
         onAddEmergency={onAddEmergency}
         onRemoveEmergency={onRemoveEmergency}
         onPlaceCall={onPlaceCall}
+      />
+
+      <SipAccountModal
+        open={showSipModal}
+        editing={editingSip}
+        nextPriority={sipAccounts.length + 1}
+        onClose={() => {
+          setShowSipModal(false);
+          setEditingSip(null);
+        }}
+        onSaveDraft={onAddSip}
+        onUpdateAccount={onUpdateSip}
       />
     </div>
   );

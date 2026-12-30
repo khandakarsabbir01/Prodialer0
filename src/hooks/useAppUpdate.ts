@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
+import { isNativeAndroid } from '../utils/nativeBridge';
 
 export interface AppUpdateState {
   updateAvailable: boolean;
@@ -22,6 +23,8 @@ export function useAppUpdate(): AppUpdateState {
   const updateSWRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
 
   useEffect(() => {
+    // Do not register a web service worker inside the native Android APK WebView
+    if (isNativeAndroid()) return;
     try {
       const updateSW = registerSW({
         immediate: true,

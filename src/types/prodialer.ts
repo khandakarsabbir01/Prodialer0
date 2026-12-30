@@ -42,6 +42,7 @@ export interface SipAccount {
   shortLabel: string;
   name: string;
   username: string;
+  authUsername?: string;
   password: string;
   domain: string;
   serverProxy: string;

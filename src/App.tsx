@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Clock,
   Code2,
-  History,
+  Grid3x3,
   MessageSquare,
   Moon,
-  Phone,
   RefreshCw,
-  Server,
   Settings,
   Sun,
   Users,
@@ -21,6 +20,7 @@ import type {
   ExtendedView,
   MainTab,
   RoutingRules,
+  SimAccount,
   SipAccount,
   SmsThread,
   SpeedDialMap,
@@ -60,9 +60,30 @@ import { BlueprintView } from './components/BlueprintView';
 import { ActiveCallOverlay } from './components/ActiveCallOverlay';
 import { AppLockScreen } from './components/AppLockScreen';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
+import { PermissionGateModal } from './components/PermissionGateModal';
 import { useAppUpdate } from './hooks/useAppUpdate';
+import {
+  isNativeAndroid,
+  nativeAddDeviceContact,
+  nativeGetDeviceCallLog,
+  nativeGetDeviceContacts,
+  nativeGetDeviceInfo,
+  nativeGetLaunchNumber,
+  nativeGetPermissionStatus,
+  nativeGetSimCards,
+  nativeOpenAppSettings,
+  nativeOpenAutostartSettings,
+  nativeOpenOverlayAndLockScreenSettings,
+  nativePlaceCall,
+  nativeRequestBatteryOptimization,
+  nativeRequestPermissions,
+  nativeSendSms,
+  type NativeDeviceInfo,
+  type NativePermissionStatus,
+} from './utils/nativeBridge';
 
 const STORAGE_KEY = 'prodialer_state_v1';
+const AUTOSTART_CONFIRMED_KEY = 'prodialer_autostart_done_v1';
 
 interface PersistedState {
   contacts: Contact[];
@@ -136,8 +157,27 @@ export default function App() {
 
   const sipTimersRef = useRef<number[]>([]);
   const callConnectTimerRef = useRef<number | null>(null);
+  const nativeBootstrappedRef = useRef(false);
 
-  const simAccounts = INITIAL_SIM_ACCOUNTS;
+  const [simAccounts, setSimAccounts] = useState<SimAccount[]>(INITIAL_SIM_ACCOUNTS);
+  const [nativeApp, setNativeApp] = useState<boolean>(false);
+  const [nativePerms, setNativePerms] = useState<NativePermissionStatus | null>(null);
+  const [deviceInfo, setDeviceInfo] = useState<NativeDeviceInfo | null>(null);
+  const [autostartConfirmed, setAutostartConfirmed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(AUTOSTART_CONFIRMED_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [showBatterySetup, setShowBatterySetup] = useState<boolean>(false);
+  const [gateDismissedAfterReady, setGateDismissedAfterReady] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('prodialer_setup_completed_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const t = I18N[settings.language];
 
   const pushToast = useCallback(
@@ -219,6 +259,98 @@ export default function App() {
       // Ignore malformed query strings
     }
   }, []);
+
+  const refreshNativeData = useCallback(
+    async (silent = false) => {
+      if (!isNativeAndroid()) return;
+      const status = await nativeGetPermissionStatus();
+      setNativePerms(status);
+
+      let loadedContacts = 0;
+      let loadedLogs = 0;
+
+      if (status?.contacts) {
+        const deviceContacts = await nativeGetDeviceContacts();
+        if (deviceContacts) {
+          setContacts(deviceContacts);
+          loadedContacts = deviceContacts.length;
+        }
+      }
+
+      if (status?.callLog) {
+        const deviceLogs = await nativeGetDeviceCallLog();
+        if (deviceLogs) {
+          setCallHistory(deviceLogs);
+          loadedLogs = deviceLogs.length;
+        }
+      }
+
+      if (status?.readPhoneState) {
+        const deviceSims = await nativeGetSimCards();
+        if (deviceSims && deviceSims.length > 0) {
+          setSimAccounts(deviceSims);
+        }
+      }
+
+      if (!silent && status && (status.contacts || status.callLog)) {
+        pushToast(
+          `Synced ${loadedContacts} contacts & ${loadedLogs} call records from phone.`,
+          'success'
+        );
+      }
+    },
+    [pushToast]
+  );
+
+  const handleRequestNativePermissions = useCallback(async () => {
+    const status = await nativeRequestPermissions();
+    setNativePerms(status);
+    await refreshNativeData(false);
+  }, [refreshNativeData]);
+
+  // Bootstrap real Android device data when running inside the APK
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    setNativeApp(true);
+
+    if (!nativeBootstrappedRef.current) {
+      nativeBootstrappedRef.current = true;
+      void (async () => {
+        const info = await nativeGetDeviceInfo();
+        if (info) setDeviceInfo(info);
+        const launchNum = await nativeGetLaunchNumber();
+        if (launchNum) {
+          setDialNumber(launchNum);
+          setActiveView('dialer');
+        }
+        const initialStatus = await nativeGetPermissionStatus();
+        setNativePerms(initialStatus);
+        if (
+          initialStatus &&
+          (!initialStatus.contacts ||
+            !initialStatus.callLog ||
+            !initialStatus.phone ||
+            !initialStatus.sms ||
+            !initialStatus.microphone ||
+            !initialStatus.notifications)
+        ) {
+          const requested = await nativeRequestPermissions();
+          setNativePerms(requested);
+        }
+        await refreshNativeData(true);
+      })();
+    }
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshNativeData(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [refreshNativeData]);
 
   // Keyboard cleanup
   useEffect(() => {
@@ -307,6 +439,20 @@ export default function App() {
       const meta = getAccountMeta(accountId);
       const sipAcc = sipAccounts.find((s) => s.id === accountId);
 
+      // On Android APK, place REAL cellular calls when using SIM 1 / SIM 2
+      if (isNativeAndroid() && !sipAcc) {
+        const simMatch = simAccounts.find((s) => s.id === accountId);
+        const simSlot = simMatch?.slot ?? 1;
+        void nativePlaceCall(clean, simSlot).then((placed) => {
+          if (placed) {
+            pushToast(`Calling ${clean} via ${meta.label}...`, 'info');
+          } else {
+            pushToast('Could not start call. Please allow Phone permission.', 'error');
+          }
+        });
+        return;
+      }
+
       let finalAccount = meta;
       let failoverPath: string[] | undefined;
 
@@ -369,7 +515,7 @@ export default function App() {
         );
       }, 1600);
     },
-    [contacts, getAccountMeta, pushToast, resolveSipFailover, routingRules.autoFailover, sipAccounts]
+    [contacts, getAccountMeta, pushToast, resolveSipFailover, routingRules.autoFailover, simAccounts, sipAccounts]
   );
 
   const handleSimulateIncoming = useCallback(
@@ -454,6 +600,24 @@ export default function App() {
       createdAt: new Date().toISOString(),
     };
     setContacts((prev) => [newContact, ...prev]);
+
+    if (isNativeAndroid()) {
+      void nativeAddDeviceContact({
+        name: newContact.name,
+        phone: newContact.phone,
+        email: newContact.email,
+        company: newContact.company,
+      }).then((saved) => {
+        if (saved) {
+          pushToast(`Saved ${newContact.name} to phone contacts`, 'success');
+          void refreshNativeData(true);
+        } else {
+          pushToast(`Saved ${newContact.name} locally in app`, 'warning');
+        }
+      });
+      return;
+    }
+
     pushToast(`Saved ${newContact.name}`, 'success');
   };
 
@@ -474,6 +638,10 @@ export default function App() {
   };
 
   const handleSyncContacts = () => {
+    if (isNativeAndroid()) {
+      void handleRequestNativePermissions();
+      return;
+    }
     setContacts((prev) => prev.map((c) => ({ ...c, syncedFromDevice: true })));
     pushToast(`Synced ${contacts.length} contacts from device directory.`, 'success');
   };
@@ -512,6 +680,7 @@ export default function App() {
 
   const handleSendMessage = (threadId: string, body: string, accountId: string) => {
     const meta = getAccountMeta(accountId);
+    const thread = smsThreads.find((th) => th.id === threadId);
     const ts = new Date().toISOString();
     setSmsThreads((prev) =>
       prev.map((th) =>
@@ -536,6 +705,17 @@ export default function App() {
           : th
       )
     );
+
+    if (isNativeAndroid() && thread && meta.kind === 'sim') {
+      const simMatch = simAccounts.find((s) => s.id === meta.id);
+      void nativeSendSms(thread.phoneNumber, body, simMatch?.slot ?? 1).then((res) => {
+        if (res.sent && res.mode === 'direct') {
+          pushToast(`SMS sent via ${meta.label}`, 'success');
+        } else if (!res.sent) {
+          pushToast('Could not send SMS. Check SMS permission.', 'error');
+        }
+      });
+    }
   };
 
   const handleStartNewThread = (phone: string, body: string, accountId: string) => {
@@ -574,6 +754,17 @@ export default function App() {
     };
     setSmsThreads((prev) => [created, ...prev]);
     setActiveThreadId(id);
+
+    if (isNativeAndroid() && meta.kind === 'sim') {
+      const simMatch = simAccounts.find((s) => s.id === meta.id);
+      void nativeSendSms(phone, body, simMatch?.slot ?? 1).then((res) => {
+        if (res.sent && res.mode === 'direct') {
+          pushToast(`SMS sent via ${meta.label}`, 'success');
+        } else if (!res.sent) {
+          pushToast('Could not send SMS. Check SMS permission.', 'error');
+        }
+      });
+    }
   };
 
   const handleSimulateReply = (threadId: string) => {
@@ -891,11 +1082,37 @@ export default function App() {
   const unreadSmsCount = smsThreads.reduce((acc, th) => acc + th.unreadCount, 0);
   const registeredSipCount = sipAccounts.filter((s) => s.status === 'registered').length;
 
+  const allNativeReady = Boolean(
+    nativePerms &&
+      nativePerms.contacts &&
+      nativePerms.callLog &&
+      nativePerms.phone &&
+      nativePerms.sms &&
+      nativePerms.microphone &&
+      nativePerms.notifications &&
+      nativePerms.batteryUnrestricted &&
+      nativePerms.overlayPopups &&
+      autostartConfirmed
+  );
+
+  // Strictly block the Android APK until EVERY required permission + battery/background setup is granted
+  const blockingGateOpen = nativeApp && !allNativeReady;
+  const showPermissionGate =
+    blockingGateOpen || (nativeApp && allNativeReady && !gateDismissedAfterReady) || showBatterySetup;
+
+  const handleConfirmAutostart = () => {
+    setAutostartConfirmed(true);
+    try {
+      window.localStorage.setItem(AUTOSTART_CONFIRMED_KEY, 'true');
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   const mainNavItems: { id: MainTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'dialer', label: t.tabs.dialer, icon: <Phone className="w-5 h-5" /> },
+    { id: 'history', label: t.tabs.history, icon: <Clock className="w-5 h-5" /> },
     { id: 'contacts', label: t.tabs.contacts, icon: <Users className="w-5 h-5" /> },
-    { id: 'history', label: t.tabs.history, icon: <History className="w-5 h-5" /> },
-    { id: 'sip', label: t.tabs.sip, icon: <Server className="w-5 h-5" /> },
+    { id: 'dialer', label: settings.language === 'bn' ? 'কিপ্যাড' : 'Keypad', icon: <Grid3x3 className="w-5 h-5" /> },
     { id: 'settings', label: t.tabs.settings, icon: <Settings className="w-5 h-5" /> },
   ];
 
@@ -1076,6 +1293,41 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7 pb-24 lg:pb-10">
+        {nativeApp &&
+          nativePerms &&
+          (!nativePerms.contacts || !nativePerms.callLog || !nativePerms.phone) && (
+            <div className="mb-5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-amber-950 dark:text-amber-100 space-y-0.5">
+                <div className="font-bold">
+                  {settings.language === 'bn'
+                    ? 'ফোনের কন্টাক্ট ও কল হিস্ট্রি দেখতে অনুমতি দিন'
+                    : 'Allow phone permissions to load your real contacts & call history'}
+                </div>
+                <div className="opacity-85">
+                  {!nativePerms.contacts && 'Contacts · '}
+                  {!nativePerms.callLog && 'Call Log · '}
+                  {!nativePerms.phone && 'Phone / SIM'}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleRequestNativePermissions()}
+                  className="px-3.5 h-9 rounded-xl bg-[var(--pd-accent)] text-white text-xs font-semibold whitespace-nowrap"
+                >
+                  {settings.language === 'bn' ? 'অনুমতি দিন' : 'Allow Access'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void nativeOpenAppSettings()}
+                  className="px-3.5 h-9 rounded-xl border border-amber-400 dark:border-amber-700 text-amber-950 dark:text-amber-100 text-xs font-semibold whitespace-nowrap"
+                >
+                  {settings.language === 'bn' ? 'সেটিংস খুলুন' : 'App Settings'}
+                </button>
+              </div>
+            </div>
+          )}
+
         {activeView === 'dialer' && (
           <DialerView
             t={t}
@@ -1084,12 +1336,24 @@ export default function App() {
             onDialNumberChange={setDialNumber}
             selectedAccountId={selectedAccountId}
             onSelectAccount={setSelectedAccountId}
+            defaultSimId={settings.defaultSimId}
+            onUpdateDefaultSim={(value) =>
+              setSettings((prev) => ({ ...prev, defaultSimId: value }))
+            }
             simAccounts={simAccounts}
             sipAccounts={sipAccounts}
+            defaultSipId={settings.defaultSipId}
             contacts={contacts}
             callHistory={callHistory}
             speedDial={speedDial}
             callingCountryCode={settings.callingCountryCode}
+            onUpdateCountry={(code, name) =>
+              setSettings((prev) => ({
+                ...prev,
+                callingCountryCode: code,
+                callingCountryName: name,
+              }))
+            }
             voicemailNumber={settings.voicemailNumber}
             vibrateOnKeypress={settings.vibrateOnKeypress}
             dtmfEnabled={settings.dtmfTones}
@@ -1097,6 +1361,7 @@ export default function App() {
             onSimulateIncoming={() => handleSimulateIncoming()}
             onOpenSms={handleOpenSms}
             onQuickAddContact={handleQuickAddContact}
+            onOpenSipSettings={() => setActiveView('settings')}
           />
         )}
 
@@ -1139,6 +1404,7 @@ export default function App() {
               setCallHistory([]);
               pushToast('Call history cleared.', 'info');
             }}
+            onRefreshHistory={nativeApp ? () => void handleRequestNativePermissions() : undefined}
           />
         )}
 
@@ -1222,6 +1488,18 @@ export default function App() {
               appUpdate.checkForUpdates();
             }}
             onApplyUpdate={appUpdate.applyUpdate}
+            isNativeApp={nativeApp}
+            nativePermissions={nativePerms}
+            onRequestNativePermissions={() => void handleRequestNativePermissions()}
+            onRefreshDeviceData={() => void refreshNativeData(false)}
+            onOpenAppSettings={() => void nativeOpenAppSettings()}
+            onAddSip={handleAddSip}
+            onUpdateSip={handleUpdateSip}
+            onDeleteSip={handleDeleteSip}
+            onToggleEnableSip={handleToggleEnableSip}
+            onRegisterSip={handleRegisterSip}
+            onUnregisterSip={handleUnregisterSip}
+            onOpenBatterySetup={() => setShowBatterySetup(true)}
           />
         )}
 
@@ -1230,26 +1508,37 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Fixed 5-Tab Bottom Navigation Bar */}
+      {/* Mobile Fixed 4-Tab Bottom Navigation Bar: Call History | Contacts | Keypad | Settings */}
       <nav
         aria-label="Mobile navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 dark:bg-[#0C1424]/95 backdrop-blur-md border-t border-[#D8E2EE] dark:border-[#1E2E4A] grid grid-cols-5 items-center"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[70px] bg-white/95 dark:bg-[#0C1424]/95 backdrop-blur-md border-t border-[#D8E2EE] dark:border-[#1E2E4A] grid grid-cols-4 items-center px-2"
       >
         {mainNavItems.map((item) => {
-          const active = activeView === item.id;
+          const active =
+            activeView === item.id || (item.id === 'settings' && activeView === 'sip');
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => setActiveView(item.id)}
-              className={`min-h-[52px] flex flex-col items-center justify-center gap-1 transition-colors ${
-                active
-                  ? 'text-[var(--pd-accent)]'
-                  : 'text-[#52647D] dark:text-[#94A3B8]'
-              }`}
+              className="min-h-[54px] flex flex-col items-center justify-center gap-1 transition-colors"
             >
-              {item.icon}
-              <span className="text-[10px] font-medium whitespace-nowrap">
+              <span
+                className={`px-4 py-1 rounded-full transition-colors ${
+                  active
+                    ? 'bg-[var(--pd-accent)]/15 text-[var(--pd-accent)]'
+                    : 'text-[#52647D] dark:text-[#94A3B8]'
+                }`}
+              >
+                {item.icon}
+              </span>
+              <span
+                className={`text-[11px] whitespace-nowrap ${
+                  active
+                    ? 'font-bold text-[var(--pd-accent)]'
+                    : 'font-medium text-[#52647D] dark:text-[#94A3B8]'
+                }`}
+              >
                 {item.label}
               </span>
             </button>
@@ -1294,6 +1583,45 @@ export default function App() {
           onUnlock={() => setIsLocked(false)}
         />
       )}
+
+      {/* Mandatory Permission & Battery/Background Setup Gate */}
+      <PermissionGateModal
+        open={showPermissionGate}
+        blocking={blockingGateOpen}
+        isNativeApp={nativeApp}
+        lang={settings.language}
+        deviceInfo={deviceInfo}
+        permissions={nativePerms}
+        autostartConfirmed={autostartConfirmed}
+        onRequestRuntimePermissions={() => void handleRequestNativePermissions()}
+        onRequestBattery={() => {
+          void nativeRequestBatteryOptimization().then(() => {
+            void refreshNativeData(true);
+          });
+        }}
+        onOpenAutostart={() => {
+          void nativeOpenAutostartSettings();
+        }}
+        onConfirmAutostart={handleConfirmAutostart}
+        onOpenOverlayPopups={() => {
+          void nativeOpenOverlayAndLockScreenSettings().then(() => {
+            void refreshNativeData(true);
+          });
+        }}
+        onRefreshStatus={() => void refreshNativeData(false)}
+        onOpenAppSettings={() => void nativeOpenAppSettings()}
+        onClose={() => {
+          setShowBatterySetup(false);
+          if (allNativeReady) {
+            setGateDismissedAfterReady(true);
+            try {
+              window.localStorage.setItem('prodialer_setup_completed_v1', 'true');
+            } catch {
+              // Ignore storage errors
+            }
+          }
+        }}
+      />
 
       {/* Offline Status Banner */}
       <OfflineBanner />

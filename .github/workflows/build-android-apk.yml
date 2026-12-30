@@ -56,11 +56,21 @@ jobs:
 
       - name: Install Capacitor CLI and Android platform
         run: |
+          rm -rf dist/assets/aistudio
           npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           npx cap sync android
+
+      - name: Install ProDialer native Android plugin
+        run: |
+          set -euo pipefail
+          JAVA_DIR="android/app/src/main/java/com/prodialer"
+          mkdir -p "$JAVA_DIR"
+          cp android-native/MainActivity.java "$JAVA_DIR/MainActivity.java"
+          cp android-native/ProDialerNativePlugin.java "$JAVA_DIR/ProDialerNativePlugin.java"
+          ls -la "$JAVA_DIR"
 
       - name: Configure ProDialer icons and Android permissions
         run: |
@@ -88,7 +98,7 @@ jobs:
             fi
           fi
 
-          # Add telephony, contacts, SMS, audio, and tel: link support to AndroidManifest.xml
+          # Add telephony, contacts, call log, SMS, audio, package queries, and tel: link support
           python3 - <<'PY'
           from pathlib import Path
 
@@ -97,22 +107,40 @@ jobs:
 
           perms = [
               "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
               "android.permission.CALL_PHONE",
               "android.permission.READ_PHONE_STATE",
+              "android.permission.READ_PHONE_NUMBERS",
               "android.permission.READ_CONTACTS",
               "android.permission.WRITE_CONTACTS",
               "android.permission.READ_CALL_LOG",
               "android.permission.SEND_SMS",
+              "android.permission.READ_SMS",
               "android.permission.RECORD_AUDIO",
               "android.permission.MODIFY_AUDIO_SETTINGS",
               "android.permission.VIBRATE",
               "android.permission.POST_NOTIFICATIONS",
+              "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+              "android.permission.SYSTEM_ALERT_WINDOW",
+              "android.permission.USE_FULL_SCREEN_INTENT",
+              "android.permission.WAKE_LOCK",
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.RECEIVE_BOOT_COMPLETED",
+              "android.permission.BLUETOOTH_CONNECT",
           ]
 
           insert_lines = []
           for p in perms:
               if f'android:name="{p}"' not in text:
                   insert_lines.append(f'    <uses-permission android:name="{p}" />')
+
+          if "<queries>" not in text:
+              queries_block = """    <queries>
+                  <package android:name="com.whatsapp" />
+                  <package android:name="com.whatsapp.w4b" />
+                  <package android:name="org.telegram.messenger" />
+              </queries>"""
+              insert_lines.append(queries_block)
 
           if insert_lines and "</manifest>" in text:
               text = text.replace(
@@ -125,6 +153,12 @@ jobs:
             <intent-filter>
                 <action android:name="android.intent.action.DIAL" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="tel" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="tel" />
             </intent-filter>"""
 
