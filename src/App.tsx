@@ -1,0 +1,1345 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Code2,
+  History,
+  MessageSquare,
+  Moon,
+  Phone,
+  RefreshCw,
+  Server,
+  Settings,
+  Sun,
+  Users,
+} from 'lucide-react';
+import type {
+  ActiveCall,
+  AppSettings,
+  BlockedNumber,
+  CallRecord,
+  Contact,
+  EmergencyContact,
+  ExtendedView,
+  MainTab,
+  RoutingRules,
+  SipAccount,
+  SmsThread,
+  SpeedDialMap,
+  ToastMessage,
+} from './types/prodialer';
+import {
+  INITIAL_BLOCKED_NUMBERS,
+  INITIAL_CALL_HISTORY,
+  INITIAL_CONTACTS,
+  INITIAL_EMERGENCY_CONTACTS,
+  INITIAL_ROUTING_RULES,
+  INITIAL_SETTINGS,
+  INITIAL_SIM_ACCOUNTS,
+  INITIAL_SIP_ACCOUNTS,
+  INITIAL_SMS_THREADS,
+  INITIAL_SPEED_DIAL,
+} from './data/seedData';
+import { I18N } from './data/i18n';
+import {
+  createSessionId,
+  exportContactsAsVcf,
+  generateId,
+  normalizePhone,
+  parseVcfContacts,
+} from './utils/format';
+import {
+  startIncomingRingtone,
+  stopIncomingRingtone,
+} from './utils/audio';
+import { DialerView } from './components/DialerView';
+import { ContactsView } from './components/ContactsView';
+import { HistoryView } from './components/HistoryView';
+import { SmsView } from './components/SmsView';
+import { SipView } from './components/SipView';
+import { SettingsView } from './components/SettingsView';
+import { BlueprintView } from './components/BlueprintView';
+import { ActiveCallOverlay } from './components/ActiveCallOverlay';
+import { AppLockScreen } from './components/AppLockScreen';
+import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
+import { useAppUpdate } from './hooks/useAppUpdate';
+
+const STORAGE_KEY = 'prodialer_state_v1';
+
+interface PersistedState {
+  contacts: Contact[];
+  callHistory: CallRecord[];
+  sipAccounts: SipAccount[];
+  routingRules: RoutingRules;
+  smsThreads: SmsThread[];
+  blockedNumbers: BlockedNumber[];
+  speedDial: SpeedDialMap;
+  emergencyContacts: EmergencyContact[];
+  settings: AppSettings;
+}
+
+function loadState(): PersistedState {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) throw new Error('empty');
+    const parsed = JSON.parse(raw) as Partial<PersistedState>;
+    return {
+      contacts: Array.isArray(parsed.contacts) ? parsed.contacts : INITIAL_CONTACTS,
+      callHistory: Array.isArray(parsed.callHistory) ? parsed.callHistory : INITIAL_CALL_HISTORY,
+      sipAccounts: Array.isArray(parsed.sipAccounts) ? parsed.sipAccounts : INITIAL_SIP_ACCOUNTS,
+      routingRules: parsed.routingRules ? { ...INITIAL_ROUTING_RULES, ...parsed.routingRules } : INITIAL_ROUTING_RULES,
+      smsThreads: Array.isArray(parsed.smsThreads) ? parsed.smsThreads : INITIAL_SMS_THREADS,
+      blockedNumbers: Array.isArray(parsed.blockedNumbers) ? parsed.blockedNumbers : INITIAL_BLOCKED_NUMBERS,
+      speedDial: parsed.speedDial ? parsed.speedDial : INITIAL_SPEED_DIAL,
+      emergencyContacts: Array.isArray(parsed.emergencyContacts) ? parsed.emergencyContacts : INITIAL_EMERGENCY_CONTACTS,
+      settings: parsed.settings ? { ...INITIAL_SETTINGS, ...parsed.settings } : INITIAL_SETTINGS,
+    };
+  } catch {
+    return {
+      contacts: INITIAL_CONTACTS,
+      callHistory: INITIAL_CALL_HISTORY,
+      sipAccounts: INITIAL_SIP_ACCOUNTS,
+      routingRules: INITIAL_ROUTING_RULES,
+      smsThreads: INITIAL_SMS_THREADS,
+      blockedNumbers: INITIAL_BLOCKED_NUMBERS,
+      speedDial: INITIAL_SPEED_DIAL,
+      emergencyContacts: INITIAL_EMERGENCY_CONTACTS,
+      settings: INITIAL_SETTINGS,
+    };
+  }
+}
+
+export default function App() {
+  const initial = useMemo(() => loadState(), []);
+
+  const [contacts, setContacts] = useState<Contact[]>(initial.contacts);
+  const [callHistory, setCallHistory] = useState<CallRecord[]>(initial.callHistory);
+  const [sipAccounts, setSipAccounts] = useState<SipAccount[]>(initial.sipAccounts);
+  const [routingRules, setRoutingRules] = useState<RoutingRules>(initial.routingRules);
+  const [smsThreads, setSmsThreads] = useState<SmsThread[]>(initial.smsThreads);
+  const [blockedNumbers, setBlockedNumbers] = useState<BlockedNumber[]>(initial.blockedNumbers);
+  const [speedDial, setSpeedDial] = useState<SpeedDialMap>(initial.speedDial);
+  const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContact[]>(initial.emergencyContacts);
+  const [settings, setSettings] = useState<AppSettings>(initial.settings);
+  const [isLocked, setIsLocked] = useState<boolean>(initial.settings.appLockEnabled);
+
+  const [activeView, setActiveView] = useState<ExtendedView>('dialer');
+  const [dialNumber, setDialNumber] = useState('');
+  const [selectedAccountId, setSelectedAccountId] = useState<string>(
+    initial.settings.defaultAccountId || 'sim-1'
+  );
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(
+    initial.smsThreads[0]?.id ?? null
+  );
+  const [pendingPhoneForNewContact, setPendingPhoneForNewContact] = useState<string | null>(null);
+  const [activeCall, setActiveCall] = useState<ActiveCall | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const appUpdate = useAppUpdate();
+
+  const sipTimersRef = useRef<number[]>([]);
+  const callConnectTimerRef = useRef<number | null>(null);
+
+  const simAccounts = INITIAL_SIM_ACCOUNTS;
+  const t = I18N[settings.language];
+
+  const pushToast = useCallback(
+    (text: string, kind: ToastMessage['kind'] = 'info') => {
+      const id = generateId('tst');
+      setToasts((prev) => [...prev.slice(-2), { id, text, kind }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, 3200);
+    },
+    []
+  );
+
+  // Persist to localStorage
+  useEffect(() => {
+    try {
+      const payload: PersistedState = {
+        contacts,
+        callHistory,
+        sipAccounts,
+        routingRules,
+        smsThreads,
+        blockedNumbers,
+        speedDial,
+        emergencyContacts,
+        settings,
+      };
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [contacts, callHistory, sipAccounts, routingRules, smsThreads, blockedNumbers, speedDial, emergencyContacts, settings]);
+
+  // Sync Tailwind dark class, accent colour theme, and OLED pure black mode
+  useEffect(() => {
+    const root = document.documentElement;
+    const prefersDark =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const shouldDark =
+      settings.theme === 'dark' || (settings.theme === 'system' && prefersDark);
+    root.classList.toggle('dark', shouldDark);
+    root.setAttribute('data-accent', settings.accentTheme || 'ocean');
+    root.setAttribute('data-oled', settings.pureBlackOled ? 'true' : 'false');
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute(
+        'content',
+        shouldDark ? (settings.pureBlackOled ? '#000000' : '#060B14') : '#F4F7FB'
+      );
+    }
+  }, [settings.theme, settings.accentTheme, settings.pureBlackOled]);
+
+  // Handle tel: protocol handler (?dial=...) and PWA shortcut (?tab=...)
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tabParam = params.get('tab');
+      const dialParam = params.get('dial');
+      if (
+        tabParam === 'dialer' ||
+        tabParam === 'contacts' ||
+        tabParam === 'history' ||
+        tabParam === 'sip' ||
+        tabParam === 'settings' ||
+        tabParam === 'sms' ||
+        tabParam === 'blueprint'
+      ) {
+        setActiveView(tabParam);
+      }
+      if (dialParam) {
+        const cleaned = decodeURIComponent(dialParam).replace(/^tel:/i, '').trim();
+        if (cleaned) {
+          setDialNumber(cleaned);
+          setActiveView('dialer');
+        }
+      }
+    } catch {
+      // Ignore malformed query strings
+    }
+  }, []);
+
+  // Keyboard cleanup
+  useEffect(() => {
+    return () => {
+      stopIncomingRingtone();
+      sipTimersRef.current.forEach((id) => window.clearTimeout(id));
+      if (callConnectTimerRef.current) window.clearTimeout(callConnectTimerRef.current);
+    };
+  }, []);
+
+  const getAccountMeta = useCallback(
+    (accountId: string) => {
+      const sim = simAccounts.find((s) => s.id === accountId);
+      if (sim) return { id: sim.id, label: sim.label, kind: 'sim' as const, carrier: sim.carrier };
+      const sip = sipAccounts.find((s) => s.id === accountId);
+      if (sip) return { id: sip.id, label: sip.shortLabel, kind: 'sip' as const, carrier: sip.domain };
+      return { id: 'sim-1', label: 'SIM 1', kind: 'sim' as const, carrier: 'Grameenphone' };
+    },
+    [simAccounts, sipAccounts]
+  );
+
+  const appendCallRecord = useCallback(
+    (call: ActiveCall, type: CallRecord['type'], durationSec: number) => {
+      const meta = getAccountMeta(call.accountId);
+      const ringDurationSec = Math.max(
+        1,
+        Math.round(((call.startedAt ?? Date.now()) - call.ringStartedAt) / 1000)
+      );
+      const rec: CallRecord = {
+        id: generateId('call'),
+        contactId: call.contactId,
+        callerName: call.callerName,
+        phoneNumber: call.phoneNumber,
+        type,
+        timestamp: new Date().toISOString(),
+        durationSec,
+        ringDurationSec,
+        accountId: call.accountId,
+        accountLabel: call.accountLabel,
+        accountKind: call.accountKind,
+        carrierName: meta.carrier,
+        failoverNote:
+          call.failoverPath && call.failoverPath.length > 1
+            ? `Failover: ${call.failoverPath.join(' → ')}`
+            : undefined,
+      };
+      setCallHistory((prev) => [rec, ...prev]);
+    },
+    [getAccountMeta]
+  );
+
+  const resolveSipFailover = useCallback(
+    (overrideFailedId?: string) => {
+      const orderedIds = Array.from(
+        new Set(
+          routingRules.autoFailover
+            ? [
+                routingRules.primarySipId,
+                routingRules.secondarySipId,
+                routingRules.backupSipId,
+              ]
+            : [routingRules.primarySipId]
+        )
+      );
+      const path: string[] = [];
+      for (const id of orderedIds) {
+        const acc = sipAccounts.find((a) => a.id === id);
+        if (!acc) continue;
+        path.push(acc.shortLabel);
+        const isOnline =
+          id !== overrideFailedId && acc.enabled && acc.status === 'registered';
+        if (isOnline) {
+          return { account: acc, path };
+        }
+      }
+      return { account: null, path };
+    },
+    [routingRules, sipAccounts]
+  );
+
+  // Calling handlers
+  const handlePlaceCall = useCallback(
+    (number: string, accountId: string, contact?: Contact) => {
+      const clean = number.trim();
+      if (!clean) return;
+      const meta = getAccountMeta(accountId);
+      const sipAcc = sipAccounts.find((s) => s.id === accountId);
+
+      let finalAccount = meta;
+      let failoverPath: string[] | undefined;
+
+      if (sipAcc && sipAcc.status !== 'registered') {
+        if (routingRules.autoFailover) {
+          const fallback = resolveSipFailover(sipAcc.id);
+          if (fallback.account) {
+            finalAccount = {
+              id: fallback.account.id,
+              label: fallback.account.shortLabel,
+              kind: 'sip',
+              carrier: fallback.account.domain,
+            };
+            failoverPath = [sipAcc.shortLabel, fallback.account.shortLabel];
+            pushToast(
+              `${sipAcc.shortLabel} unavailable. Routing via ${fallback.account.shortLabel}.`,
+              'warning'
+            );
+          } else {
+            pushToast(`${sipAcc.shortLabel} is not registered.`, 'error');
+            return;
+          }
+        } else {
+          pushToast(`${sipAcc.shortLabel} is not registered.`, 'error');
+          return;
+        }
+      }
+
+      const matched =
+        contact ??
+        contacts.find((c) => normalizePhone(c.phone) === normalizePhone(clean));
+
+      const call: ActiveCall = {
+        id: generateId('act'),
+        direction: 'outgoing',
+        phase: 'connecting',
+        callerName: matched?.name ?? 'Unknown Number',
+        phoneNumber: clean,
+        contactId: matched?.id,
+        accountId: finalAccount.id,
+        accountLabel: finalAccount.label,
+        accountKind: finalAccount.kind,
+        failoverPath,
+        ringStartedAt: Date.now(),
+        startedAt: null,
+        muted: false,
+        speaker: false,
+        hold: false,
+        bluetooth: false,
+        recording: false,
+      };
+      setActiveCall(call);
+
+      if (callConnectTimerRef.current) window.clearTimeout(callConnectTimerRef.current);
+      callConnectTimerRef.current = window.setTimeout(() => {
+        setActiveCall((prev) =>
+          prev && prev.id === call.id
+            ? { ...prev, phase: 'active', startedAt: Date.now() }
+            : prev
+        );
+      }, 1600);
+    },
+    [contacts, getAccountMeta, pushToast, resolveSipFailover, routingRules.autoFailover, sipAccounts]
+  );
+
+  const handleSimulateIncoming = useCallback(
+    (forcedAccountId?: string, failoverPath?: string[]) => {
+      const candidate =
+        contacts[Math.floor(Math.random() * Math.min(4, contacts.length))] ??
+        contacts[0];
+      const phone = candidate?.phone ?? '+880 1812-345678';
+      const isBlocked = blockedNumbers.some(
+        (b) => normalizePhone(b.number) === normalizePhone(phone)
+      );
+      if (isBlocked) {
+        pushToast(`Blocked incoming call from ${phone}`, 'warning');
+        return;
+      }
+      const meta = getAccountMeta(forcedAccountId ?? selectedAccountId);
+      const call: ActiveCall = {
+        id: generateId('inc'),
+        direction: 'incoming',
+        phase: 'ringing',
+        callerName: candidate?.name ?? 'Nusrat Jahan',
+        phoneNumber: phone,
+        contactId: candidate?.id,
+        accountId: meta.id,
+        accountLabel: meta.label,
+        accountKind: meta.kind,
+        failoverPath,
+        ringStartedAt: Date.now(),
+        startedAt: null,
+        muted: false,
+        speaker: false,
+        hold: false,
+        bluetooth: false,
+        recording: false,
+      };
+      setActiveCall(call);
+      startIncomingRingtone(settings.ringtone);
+    },
+    [blockedNumbers, contacts, getAccountMeta, pushToast, selectedAccountId, settings.ringtone]
+  );
+
+  const handleAnswerCall = () => {
+    stopIncomingRingtone();
+    setActiveCall((prev) =>
+      prev ? { ...prev, phase: 'active', startedAt: Date.now() } : null
+    );
+  };
+
+  const handleRejectCall = () => {
+    stopIncomingRingtone();
+    if (activeCall) {
+      appendCallRecord(activeCall, 'rejected', 0);
+      pushToast(`Rejected call from ${activeCall.callerName}`, 'info');
+    }
+    setActiveCall(null);
+  };
+
+  const handleHangupCall = () => {
+    stopIncomingRingtone();
+    if (callConnectTimerRef.current) {
+      window.clearTimeout(callConnectTimerRef.current);
+      callConnectTimerRef.current = null;
+    }
+    if (activeCall) {
+      const duration = activeCall.startedAt
+        ? Math.max(1, Math.floor((Date.now() - activeCall.startedAt) / 1000))
+        : 0;
+      const type = activeCall.direction === 'incoming' ? 'incoming' : 'outgoing';
+      appendCallRecord(activeCall, type, duration);
+    }
+    setActiveCall(null);
+  };
+
+  // Contacts CRUD
+  const handleAddContact = (
+    data: Omit<Contact, 'id' | 'createdAt' | 'syncedFromDevice'>
+  ) => {
+    const newContact: Contact = {
+      ...data,
+      id: generateId('cnt'),
+      syncedFromDevice: false,
+      createdAt: new Date().toISOString(),
+    };
+    setContacts((prev) => [newContact, ...prev]);
+    pushToast(`Saved ${newContact.name}`, 'success');
+  };
+
+  const handleUpdateContact = (updated: Contact) => {
+    setContacts((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    pushToast(`Updated ${updated.name}`, 'success');
+  };
+
+  const handleDeleteContact = (id: string) => {
+    setContacts((prev) => prev.filter((c) => c.id !== id));
+    pushToast('Contact deleted', 'info');
+  };
+
+  const handleToggleFavorite = (id: string) => {
+    setContacts((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, favorite: !c.favorite } : c))
+    );
+  };
+
+  const handleSyncContacts = () => {
+    setContacts((prev) => prev.map((c) => ({ ...c, syncedFromDevice: true })));
+    pushToast(`Synced ${contacts.length} contacts from device directory.`, 'success');
+  };
+
+  const handleQuickAddContact = (phone: string) => {
+    setPendingPhoneForNewContact(phone);
+    setActiveView('contacts');
+  };
+
+  // SMS handlers
+  const handleOpenSms = (phone: string, contact?: Contact) => {
+    const normalized = normalizePhone(phone);
+    const existing = smsThreads.find(
+      (th) => normalizePhone(th.phoneNumber) === normalized
+    );
+    if (existing) {
+      setActiveThreadId(existing.id);
+      setSmsThreads((prev) =>
+        prev.map((th) => (th.id === existing.id ? { ...th, unreadCount: 0 } : th))
+      );
+    } else if (phone.trim()) {
+      const created: SmsThread = {
+        id: generateId('thr'),
+        contactId: contact?.id,
+        contactName: contact?.name ?? phone.trim(),
+        phoneNumber: phone.trim(),
+        unreadCount: 0,
+        lastMessageAt: new Date().toISOString(),
+        messages: [],
+      };
+      setSmsThreads((prev) => [created, ...prev]);
+      setActiveThreadId(created.id);
+    }
+    setActiveView('sms');
+  };
+
+  const handleSendMessage = (threadId: string, body: string, accountId: string) => {
+    const meta = getAccountMeta(accountId);
+    const ts = new Date().toISOString();
+    setSmsThreads((prev) =>
+      prev.map((th) =>
+        th.id === threadId
+          ? {
+              ...th,
+              lastMessageAt: ts,
+              messages: [
+                ...th.messages,
+                {
+                  id: generateId('msg'),
+                  threadId,
+                  direction: 'outgoing',
+                  body,
+                  timestamp: ts,
+                  accountId: meta.id,
+                  accountLabel: meta.label,
+                  status: 'sent',
+                },
+              ],
+            }
+          : th
+      )
+    );
+  };
+
+  const handleStartNewThread = (phone: string, body: string, accountId: string) => {
+    const normalized = normalizePhone(phone);
+    const matched = contacts.find((c) => normalizePhone(c.phone) === normalized);
+    const existing = smsThreads.find(
+      (th) => normalizePhone(th.phoneNumber) === normalized
+    );
+    if (existing) {
+      handleSendMessage(existing.id, body, accountId);
+      setActiveThreadId(existing.id);
+      return;
+    }
+    const meta = getAccountMeta(accountId);
+    const ts = new Date().toISOString();
+    const id = generateId('thr');
+    const created: SmsThread = {
+      id,
+      contactId: matched?.id,
+      contactName: matched?.name ?? phone,
+      phoneNumber: phone,
+      unreadCount: 0,
+      lastMessageAt: ts,
+      messages: [
+        {
+          id: generateId('msg'),
+          threadId: id,
+          direction: 'outgoing',
+          body,
+          timestamp: ts,
+          accountId: meta.id,
+          accountLabel: meta.label,
+          status: 'sent',
+        },
+      ],
+    };
+    setSmsThreads((prev) => [created, ...prev]);
+    setActiveThreadId(id);
+  };
+
+  const handleSimulateReply = (threadId: string) => {
+    const replies = [
+      'Received! I will call you back shortly on SIP 1.',
+      'Thanks for the update. Line quality looks clear on my side.',
+      'Got it, talk soon.',
+    ];
+    const body = replies[Math.floor(Math.random() * replies.length)];
+    const ts = new Date().toISOString();
+    setSmsThreads((prev) =>
+      prev.map((th) =>
+        th.id === threadId
+          ? {
+              ...th,
+              lastMessageAt: ts,
+              unreadCount: activeView === 'sms' && activeThreadId === threadId ? 0 : th.unreadCount + 1,
+              messages: [
+                ...th.messages,
+                {
+                  id: generateId('msg'),
+                  threadId,
+                  direction: 'incoming',
+                  body,
+                  timestamp: ts,
+                  accountId: 'sim-1',
+                  accountLabel: 'SIM 1',
+                  status: 'received',
+                },
+              ],
+            }
+          : th
+      )
+    );
+    pushToast('New incoming SMS received', 'info');
+  };
+
+  // SIP Account handlers with unique session lock guard
+  const handleAddSip = (
+    data: Omit<SipAccount, 'id' | 'shortLabel' | 'status' | 'sessionId' | 'lastRegisteredAt' | 'lastError'>
+  ) => {
+    const nextIdx = sipAccounts.length + 1;
+    const newAcc: SipAccount = {
+      ...data,
+      id: generateId('sip'),
+      shortLabel: `SIP ${nextIdx}`,
+      status: 'unregistered',
+      sessionId: null,
+      lastRegisteredAt: null,
+      lastError: null,
+    };
+    setSipAccounts((prev) => [...prev, newAcc]);
+    pushToast(`Added ${newAcc.name}`, 'success');
+  };
+
+  const handleUpdateSip = (updated: SipAccount) => {
+    setSipAccounts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+    pushToast(`Updated ${updated.name}`, 'success');
+  };
+
+  const handleDeleteSip = (id: string) => {
+    setSipAccounts((prev) => prev.filter((a) => a.id !== id));
+    pushToast('SIP account removed', 'info');
+  };
+
+  const handleRegisterSip = (id: string) => {
+    const target = sipAccounts.find((a) => a.id === id);
+    if (!target || !target.enabled) return;
+
+    // Duplicate registration prevention guard
+    if (
+      routingRules.preventDuplicateRegistration &&
+      (target.status === 'registered' ||
+        target.status === 'registering' ||
+        target.status === 'connecting')
+    ) {
+      pushToast(`${target.shortLabel} already has an active registration session.`, 'warning');
+      return;
+    }
+
+    const sessionId = createSessionId(target.id);
+    setSipAccounts((prev) =>
+      prev.map((a) =>
+        a.id === id
+          ? { ...a, status: 'connecting', sessionId, lastError: null }
+          : a
+      )
+    );
+
+    const t1 = window.setTimeout(() => {
+      setSipAccounts((prev) =>
+        prev.map((a) =>
+          a.id === id ? { ...a, status: 'registering' } : a
+        )
+      );
+    }, 500);
+
+    const t2 = window.setTimeout(() => {
+      setSipAccounts((prev) =>
+        prev.map((a) =>
+          a.id === id
+            ? {
+                ...a,
+                status: 'registered',
+                lastRegisteredAt: new Date().toISOString(),
+              }
+            : a
+        )
+      );
+      pushToast(`${target.name} registered (${sessionId})`, 'success');
+    }, 1200);
+
+    sipTimersRef.current.push(t1, t2);
+  };
+
+  const handleUnregisterSip = (id: string) => {
+    setSipAccounts((prev) =>
+      prev.map((a) =>
+        a.id === id
+          ? { ...a, status: 'unregistered', sessionId: null }
+          : a
+      )
+    );
+    pushToast('SIP account unregistered', 'info');
+  };
+
+  const handleMarkSipFailed = (id: string) => {
+    setSipAccounts((prev) =>
+      prev.map((a) =>
+        a.id === id
+          ? { ...a, status: 'failed', sessionId: null, lastError: 'Connection timed out' }
+          : a
+      )
+    );
+    pushToast('Simulated connection drop. Ready to test failover.', 'warning');
+  };
+
+  const handleToggleEnableSip = (id: string) => {
+    setSipAccounts((prev) =>
+      prev.map((a) =>
+        a.id === id
+          ? {
+              ...a,
+              enabled: !a.enabled,
+              status: a.enabled ? 'unregistered' : a.status,
+              sessionId: a.enabled ? null : a.sessionId,
+            }
+          : a
+      )
+    );
+  };
+
+  const handleTestFailover = () => {
+    const primary = sipAccounts.find((a) => a.id === routingRules.primarySipId);
+    if (primary) {
+      setSipAccounts((prev) =>
+        prev.map((a) =>
+          a.id === primary.id
+            ? { ...a, status: 'failed', sessionId: null, lastError: 'Simulated outage' }
+            : a
+        )
+      );
+    }
+    const result = resolveSipFailover(routingRules.primarySipId);
+    if (result.account) {
+      pushToast(
+        `Failover active: ${result.path.join(' → ')}. Incoming call routed to ${result.account.shortLabel}.`,
+        'success'
+      );
+      handleSimulateIncoming(result.account.id, result.path);
+    } else if (routingRules.forwardWhenOffline && routingRules.forwardNumber) {
+      pushToast(
+        `All SIP offline. Forwarding incoming call to ${routingRules.forwardNumber} via SIM 1.`,
+        'warning'
+      );
+      handleSimulateIncoming('sim-1', [...result.path, 'SIM Forward']);
+    } else {
+      pushToast('No registered backup SIP account available.', 'error');
+    }
+  };
+
+  // Backup / Restore / Reset
+  const handleExportBackup = () => {
+    const payload = {
+      app: 'ProDialer',
+      package: 'com.prodialer',
+      exportedAt: new Date().toISOString(),
+      contacts,
+      callHistory,
+      sipAccounts: sipAccounts.map((a) => ({ ...a, password: '***REDACTED***' })),
+      routingRules,
+      smsThreads,
+      settings,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `prodialer-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    pushToast('Backup exported (SIP passwords redacted).', 'success');
+  };
+
+  const handleImportBackup = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Partial<PersistedState>;
+      if (Array.isArray(parsed.contacts)) setContacts(parsed.contacts);
+      if (Array.isArray(parsed.callHistory)) setCallHistory(parsed.callHistory);
+      if (parsed.routingRules) setRoutingRules({ ...INITIAL_ROUTING_RULES, ...parsed.routingRules });
+      if (Array.isArray(parsed.smsThreads)) setSmsThreads(parsed.smsThreads);
+      if (parsed.settings) setSettings({ ...INITIAL_SETTINGS, ...parsed.settings });
+      pushToast('Backup restored successfully.', 'success');
+    } catch {
+      pushToast('Invalid backup file.', 'error');
+    }
+  };
+
+  const handleAddBlocked = (number: string, label?: string) => {
+    const clean = number.trim();
+    if (!clean) return;
+    if (blockedNumbers.some((b) => normalizePhone(b.number) === normalizePhone(clean))) {
+      pushToast('This number is already blocked.', 'info');
+      return;
+    }
+    setBlockedNumbers((prev) => [
+      { id: generateId('blk'), number: clean, label, addedAt: new Date().toISOString() },
+      ...prev,
+    ]);
+    pushToast(`Blocked ${clean}`, 'warning');
+  };
+
+  const handleRemoveBlocked = (id: string) => {
+    setBlockedNumbers((prev) => prev.filter((b) => b.id !== id));
+    pushToast('Number unblocked', 'info');
+  };
+
+  const handleUpdateSpeedDial = (digit: string, contactId: string | null) => {
+    setSpeedDial((prev) => {
+      const next = { ...prev };
+      if (!contactId) delete next[digit];
+      else next[digit] = contactId;
+      return next;
+    });
+  };
+
+  const handleAddEmergency = (name: string, number: string, category: string) => {
+    setEmergencyContacts((prev) => [
+      ...prev,
+      { id: generateId('pemg'), name, number, category },
+    ]);
+    pushToast(`Added emergency contact: ${name}`, 'success');
+  };
+
+  const handleRemoveEmergency = (id: string) => {
+    setEmergencyContacts((prev) => prev.filter((e) => e.id !== id));
+  };
+
+  const handleExportContactsVcf = () => {
+    const vcf = exportContactsAsVcf(contacts);
+    const blob = new Blob([vcf], { type: 'text/vcard' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `prodialer-contacts-${new Date().toISOString().slice(0, 10)}.vcf`;
+    link.click();
+    URL.revokeObjectURL(url);
+    pushToast(`Exported ${contacts.length} contacts as VCF.`, 'success');
+  };
+
+  const handleImportContactsVcf = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = parseVcfContacts(text);
+      if (parsed.length === 0) {
+        pushToast('No valid vCard entries found.', 'warning');
+        return;
+      }
+      const added: Contact[] = parsed.map((c) => ({
+        id: generateId('cnt'),
+        name: c.name,
+        phone: c.phone,
+        email: c.email,
+        company: c.company,
+        favorite: false,
+        syncedFromDevice: false,
+        createdAt: new Date().toISOString(),
+      }));
+      setContacts((prev) => [...added, ...prev]);
+      pushToast(`Imported ${added.length} contact(s) from VCF.`, 'success');
+    } catch {
+      pushToast('Failed to read VCF file.', 'error');
+    }
+  };
+
+  const handleResetAllData = () => {
+    setContacts(INITIAL_CONTACTS);
+    setCallHistory(INITIAL_CALL_HISTORY);
+    setSipAccounts(INITIAL_SIP_ACCOUNTS);
+    setRoutingRules(INITIAL_ROUTING_RULES);
+    setSmsThreads(INITIAL_SMS_THREADS);
+    setBlockedNumbers(INITIAL_BLOCKED_NUMBERS);
+    setSpeedDial(INITIAL_SPEED_DIAL);
+    setEmergencyContacts(INITIAL_EMERGENCY_CONTACTS);
+    setSettings(INITIAL_SETTINGS);
+    setSelectedAccountId('sim-1');
+    setIsLocked(false);
+    window.localStorage.removeItem(STORAGE_KEY);
+    pushToast('Restored default ProDialer workspace data.', 'info');
+  };
+
+  const unreadSmsCount = smsThreads.reduce((acc, th) => acc + th.unreadCount, 0);
+  const registeredSipCount = sipAccounts.filter((s) => s.status === 'registered').length;
+
+  const mainNavItems: { id: MainTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'dialer', label: t.tabs.dialer, icon: <Phone className="w-5 h-5" /> },
+    { id: 'contacts', label: t.tabs.contacts, icon: <Users className="w-5 h-5" /> },
+    { id: 'history', label: t.tabs.history, icon: <History className="w-5 h-5" /> },
+    { id: 'sip', label: t.tabs.sip, icon: <Server className="w-5 h-5" /> },
+    { id: 'settings', label: t.tabs.settings, icon: <Settings className="w-5 h-5" /> },
+  ];
+
+  return (
+    <div
+      className={`min-h-screen flex flex-col lg:flex-row bg-[#F4F7FB] text-[#0B1526] dark:text-[#F1F5F9] ${
+        settings.pureBlackOled ? 'dark:bg-black' : 'dark:bg-[#060B14]'
+      }`}
+    >
+      {/* Desktop Left Sidebar */}
+      <aside
+        className={`hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-screen bg-white border-r border-[#D8E2EE] dark:border-[#1E2E4A] p-5 justify-between ${
+          settings.pureBlackOled ? 'dark:bg-[#05070B]' : 'dark:bg-[#0C1424]'
+        }`}
+      >
+        <div className="space-y-6">
+          <button
+            type="button"
+            onClick={() => setActiveView('dialer')}
+            className="flex items-center gap-3 text-left w-full"
+          >
+            <img
+              src="/pwa-192x192.png"
+              alt="ProDialer"
+              className="w-9 h-9 rounded-xl object-cover shrink-0 border border-[#D8E2EE] dark:border-[#1E2E4A]"
+            />
+            <span className="font-display text-lg font-bold tracking-tight text-[#0B1526] dark:text-white whitespace-nowrap">
+              ProDialer
+            </span>
+          </button>
+
+          <nav className="space-y-1" aria-label="Primary navigation">
+            {mainNavItems.map((item) => {
+              const active = activeView === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveView(item.id)}
+                  className={`w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[var(--pd-accent)] text-white'
+                      : 'text-[#52647D] dark:text-[#94A3B8] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] hover:text-[#0B1526] dark:hover:text-white'
+                  }`}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+
+            <div className="pt-3 mt-3 border-t border-[#D8E2EE] dark:border-[#1E2E4A] space-y-1">
+              <button
+                type="button"
+                onClick={() => setActiveView('sms')}
+                className={`w-full min-h-[44px] px-3.5 rounded-xl flex items-center justify-between text-sm font-medium transition-colors whitespace-nowrap ${
+                  activeView === 'sms'
+                    ? 'bg-[var(--pd-accent)] text-white'
+                    : 'text-[#52647D] dark:text-[#94A3B8] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] hover:text-[#0B1526] dark:hover:text-white'
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  <MessageSquare className="w-5 h-5" />
+                  {t.tabs.sms}
+                </span>
+                {unreadSmsCount > 0 && (
+                  <span className="text-xs font-mono tabular-nums">
+                    {unreadSmsCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveView('blueprint')}
+                className={`w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-medium transition-colors whitespace-nowrap ${
+                  activeView === 'blueprint'
+                    ? 'bg-[var(--pd-accent)] text-white'
+                    : 'text-[#52647D] dark:text-[#94A3B8] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] hover:text-[#0B1526] dark:hover:text-white'
+                }`}
+              >
+                <Code2 className="w-5 h-5" />
+                <span>{t.tabs.blueprint}</span>
+              </button>
+            </div>
+          </nav>
+        </div>
+
+        {/* Bottom Summary, Install & Theme Quick Switch */}
+        <div className="space-y-2.5 pt-4 border-t border-[#D8E2EE] dark:border-[#1E2E4A]">
+          <div className="text-xs text-[#52647D] dark:text-[#94A3B8] space-y-1 tabular-nums">
+            <div>SIM 1 · SIM 2 Ready</div>
+            <div>{registeredSipCount}/{sipAccounts.length} SIP Registered</div>
+          </div>
+
+          <PWAInstallButton variant="compact" />
+
+          <button
+            type="button"
+            onClick={() =>
+              setSettings((prev) => ({
+                ...prev,
+                theme: prev.theme === 'dark' ? 'light' : 'dark',
+              }))
+            }
+            className="w-full h-10 px-3 rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-medium text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+          >
+            {settings.theme === 'dark' ? (
+              <>
+                <Sun className="w-4 h-4" />
+                {t.settings.lightMode} Mode
+              </>
+            ) : (
+              <>
+                <Moon className="w-4 h-4" />
+                {t.settings.darkMode} Mode
+              </>
+            )}
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Compact Top Header (<= 52px) */}
+      <header
+        className={`lg:hidden sticky top-0 z-30 h-[52px] px-4 bg-white/90 backdrop-blur-lg border-b border-[#D8E2EE] dark:border-[#1E2E4A] flex items-center justify-between gap-4 ${
+          settings.pureBlackOled ? 'dark:bg-black/95' : 'dark:bg-[#0C1424]/90'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setActiveView('dialer')}
+          className="flex items-center gap-2.5 font-display text-base font-bold tracking-tight text-[#0B1526] dark:text-white whitespace-nowrap shrink-0"
+        >
+          <img
+            src="/pwa-192x192.png"
+            alt="ProDialer"
+            className="w-7 h-7 rounded-lg object-cover border border-[#D8E2EE] dark:border-[#1E2E4A]"
+          />
+          <span>ProDialer</span>
+        </button>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveView('sms')}
+            aria-label="Open messages"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white"
+          >
+            <MessageSquare className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('blueprint')}
+            aria-label="Open Android blueprint"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white"
+          >
+            <Code2 className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setSettings((prev) => ({
+                ...prev,
+                theme: prev.theme === 'dark' ? 'light' : 'dark',
+              }))
+            }
+            aria-label="Toggle theme"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white"
+          >
+            {settings.theme === 'dark' ? (
+              <Sun className="w-5 h-5" />
+            ) : (
+              <Moon className="w-5 h-5" />
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7 pb-24 lg:pb-10">
+        {activeView === 'dialer' && (
+          <DialerView
+            t={t}
+            lang={settings.language}
+            dialNumber={dialNumber}
+            onDialNumberChange={setDialNumber}
+            selectedAccountId={selectedAccountId}
+            onSelectAccount={setSelectedAccountId}
+            simAccounts={simAccounts}
+            sipAccounts={sipAccounts}
+            contacts={contacts}
+            callHistory={callHistory}
+            speedDial={speedDial}
+            callingCountryCode={settings.callingCountryCode}
+            voicemailNumber={settings.voicemailNumber}
+            vibrateOnKeypress={settings.vibrateOnKeypress}
+            dtmfEnabled={settings.dtmfTones}
+            onPlaceCall={handlePlaceCall}
+            onSimulateIncoming={() => handleSimulateIncoming()}
+            onOpenSms={handleOpenSms}
+            onQuickAddContact={handleQuickAddContact}
+          />
+        )}
+
+        {activeView === 'contacts' && (
+          <ContactsView
+            t={t}
+            contacts={contacts}
+            callHistory={callHistory}
+            simAccounts={simAccounts}
+            sipAccounts={sipAccounts}
+            pendingPhoneForNewContact={pendingPhoneForNewContact}
+            onConsumePendingPhone={() => setPendingPhoneForNewContact(null)}
+            onAddContact={handleAddContact}
+            onUpdateContact={handleUpdateContact}
+            onDeleteContact={handleDeleteContact}
+            onToggleFavorite={handleToggleFavorite}
+            onSyncContacts={handleSyncContacts}
+            onPlaceCall={handlePlaceCall}
+            onOpenSms={handleOpenSms}
+          />
+        )}
+
+        {activeView === 'history' && (
+          <HistoryView
+            t={t}
+            lang={settings.language}
+            callHistory={callHistory}
+            contacts={contacts}
+            simAccounts={simAccounts}
+            sipAccounts={sipAccounts}
+            defaultSipId={settings.defaultSipId}
+            onPlaceCall={handlePlaceCall}
+            onOpenSms={handleOpenSms}
+            onQuickAddContact={handleQuickAddContact}
+            onBlockNumber={handleAddBlocked}
+            onDeleteRecord={(id) =>
+              setCallHistory((prev) => prev.filter((r) => r.id !== id))
+            }
+            onClearHistory={() => {
+              setCallHistory([]);
+              pushToast('Call history cleared.', 'info');
+            }}
+          />
+        )}
+
+        {activeView === 'sip' && (
+          <SipView
+            t={t}
+            sipAccounts={sipAccounts}
+            routingRules={routingRules}
+            onAddSip={handleAddSip}
+            onUpdateSip={handleUpdateSip}
+            onDeleteSip={handleDeleteSip}
+            onToggleEnableSip={handleToggleEnableSip}
+            onRegisterSip={handleRegisterSip}
+            onUnregisterSip={handleUnregisterSip}
+            onMarkSipFailed={handleMarkSipFailed}
+            onUpdateRouting={setRoutingRules}
+            onTestFailover={handleTestFailover}
+          />
+        )}
+
+        {activeView === 'sms' && (
+          <SmsView
+            t={t}
+            threads={smsThreads}
+            contacts={contacts}
+            simAccounts={simAccounts}
+            sipAccounts={sipAccounts}
+            activeThreadId={activeThreadId}
+            onSelectThread={(id) => {
+              setActiveThreadId(id);
+              setSmsThreads((prev) =>
+                prev.map((th) => (th.id === id ? { ...th, unreadCount: 0 } : th))
+              );
+            }}
+            onSendMessage={handleSendMessage}
+            onStartNewThread={handleStartNewThread}
+            onSimulateReply={handleSimulateReply}
+            onDeleteThread={(id) => {
+              setSmsThreads((prev) => prev.filter((th) => th.id !== id));
+              if (activeThreadId === id) setActiveThreadId(null);
+            }}
+            onPlaceCall={handlePlaceCall}
+          />
+        )}
+
+        {activeView === 'settings' && (
+          <SettingsView
+            t={t}
+            settings={settings}
+            simAccounts={simAccounts}
+            sipAccounts={sipAccounts}
+            routingRules={routingRules}
+            contacts={contacts}
+            callHistory={callHistory}
+            blockedNumbers={blockedNumbers}
+            speedDial={speedDial}
+            emergencyContacts={emergencyContacts}
+            onUpdateSettings={(patch) =>
+              setSettings((prev) => ({ ...prev, ...patch }))
+            }
+            onAddBlocked={handleAddBlocked}
+            onRemoveBlocked={handleRemoveBlocked}
+            onUpdateSpeedDial={handleUpdateSpeedDial}
+            onAddEmergency={handleAddEmergency}
+            onRemoveEmergency={handleRemoveEmergency}
+            onCallVoicemail={() => handlePlaceCall(settings.voicemailNumber, 'sim-1')}
+            onPlaceCall={handlePlaceCall}
+            onExportContactsVcf={handleExportContactsVcf}
+            onImportContactsVcf={handleImportContactsVcf}
+            onExportBackup={handleExportBackup}
+            onImportBackup={handleImportBackup}
+            onResetAllData={handleResetAllData}
+            onLockNow={() => setIsLocked(true)}
+            onOpenBlueprint={() => setActiveView('blueprint')}
+            onOpenSip={() => setActiveView('sip')}
+            updateAvailable={appUpdate.updateAvailable}
+            checkingUpdates={appUpdate.checking}
+            updateStatusText={appUpdate.statusText}
+            lastCheckedAt={appUpdate.lastCheckedAt}
+            onCheckForUpdates={() => {
+              appUpdate.checkForUpdates();
+            }}
+            onApplyUpdate={appUpdate.applyUpdate}
+          />
+        )}
+
+        {activeView === 'blueprint' && (
+          <BlueprintView t={t} lang={settings.language} />
+        )}
+      </main>
+
+      {/* Mobile Fixed 5-Tab Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile navigation"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 dark:bg-[#0C1424]/95 backdrop-blur-md border-t border-[#D8E2EE] dark:border-[#1E2E4A] grid grid-cols-5 items-center"
+      >
+        {mainNavItems.map((item) => {
+          const active = activeView === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveView(item.id)}
+              className={`min-h-[52px] flex flex-col items-center justify-center gap-1 transition-colors ${
+                active
+                  ? 'text-[var(--pd-accent)]'
+                  : 'text-[#52647D] dark:text-[#94A3B8]'
+              }`}
+            >
+              {item.icon}
+              <span className="text-[10px] font-medium whitespace-nowrap">
+                {item.label}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Full-Screen Incoming / Active Call Overlay */}
+      {activeCall && (
+        <ActiveCallOverlay
+          call={activeCall}
+          recordingAllowed={settings.callRecordingEnabled}
+          dtmfEnabled={settings.dtmfTones}
+          ringTimerEnabled={settings.ringTimerEnabled}
+          callTimerEnabled={settings.callTimerEnabled}
+          callerIdMode={settings.callerIdMode}
+          onAnswer={handleAnswerCall}
+          onReject={handleRejectCall}
+          onHangup={handleHangupCall}
+          onToggleMute={() =>
+            setActiveCall((p) => (p ? { ...p, muted: !p.muted } : null))
+          }
+          onToggleSpeaker={() =>
+            setActiveCall((p) => (p ? { ...p, speaker: !p.speaker } : null))
+          }
+          onToggleHold={() =>
+            setActiveCall((p) => (p ? { ...p, hold: !p.hold } : null))
+          }
+          onToggleBluetooth={() =>
+            setActiveCall((p) => (p ? { ...p, bluetooth: !p.bluetooth } : null))
+          }
+          onToggleRecording={() =>
+            setActiveCall((p) => (p ? { ...p, recording: !p.recording } : null))
+          }
+        />
+      )}
+
+      {/* App Lock Screen */}
+      {isLocked && settings.appLockEnabled && (
+        <AppLockScreen
+          expectedPin={settings.appLockPin || '1234'}
+          onUnlock={() => setIsLocked(false)}
+        />
+      )}
+
+      {/* Offline Status Banner */}
+      <OfflineBanner />
+
+      {/* App Update Available Banner */}
+      {appUpdate.updateAvailable && (
+        <div
+          role="status"
+          className="fixed bottom-20 lg:bottom-5 right-4 z-50 flex items-center gap-3 rounded-2xl bg-[#0F2744] text-white border border-[var(--pd-accent)] px-4 py-3 shadow-lg"
+        >
+          <span className="text-xs font-medium">New update available</span>
+          <button
+            type="button"
+            onClick={appUpdate.applyUpdate}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--pd-accent)] hover:bg-[var(--pd-accent-hover)] text-white text-xs font-semibold whitespace-nowrap"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Update Now
+          </button>
+        </div>
+      )}
+
+      {/* Non-blocking Toast Messages */}
+      {toasts.length > 0 && (
+        <div
+          className="fixed bottom-20 lg:bottom-6 right-4 left-4 sm:left-auto z-50 flex flex-col gap-2 sm:max-w-sm pointer-events-none"
+          aria-live="polite"
+        >
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              className={`px-4 py-3 rounded-xl text-xs font-medium border shadow-lg pointer-events-auto ${
+                toast.kind === 'error'
+                  ? 'bg-rose-950 text-rose-100 border-rose-800'
+                  : toast.kind === 'warning'
+                  ? 'bg-amber-950 text-amber-100 border-amber-800'
+                  : toast.kind === 'success'
+                  ? 'bg-[#0F2744] text-white border-[#2563EB]'
+                  : 'bg-[#0C1424] text-[#F1F5F9] border-[#1E2E4A]'
+              }`}
+            >
+              {toast.text}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

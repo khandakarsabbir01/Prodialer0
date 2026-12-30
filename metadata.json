@@ -1,0 +1,6 @@
+{
+  "name": "ProDialer",
+  "description": "Premium Android dual-SIM and multi-SIP business dialer, contacts, SMS, call history, and failover routing studio by Khandaker Sabbir Hossain.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

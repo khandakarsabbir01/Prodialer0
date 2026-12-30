@@ -1,0 +1,872 @@
+import { useRef, useState } from 'react';
+import {
+  Activity,
+  Ban,
+  BarChart3,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  FileText,
+  Globe,
+  Lock,
+  Monitor,
+  Moon,
+  RefreshCw,
+  RotateCcw,
+  Shield,
+  ShieldAlert,
+  Star,
+  Sun,
+  Upload,
+  Voicemail,
+  Volume2,
+} from 'lucide-react';
+import type {
+  AccentTheme,
+  AppSettings,
+  BlockedNumber,
+  CallerIdMode,
+  CallRecord,
+  Contact,
+  EmergencyContact,
+  RingtoneId,
+  RoutingRules,
+  SimAccount,
+  SipAccount,
+  SipAudioSecurity,
+  SpeedDialMap,
+  ThemeMode,
+} from '../types/prodialer';
+import type { Translations } from '../data/i18n';
+import { playRingtoneBurst } from '../utils/audio';
+import { COUNTRY_CODES } from '../utils/format';
+import { SettingsToolsModals, type ActiveToolModal } from './SettingsToolsModals';
+import { PWAInstallButton } from './PWAInstallButton';
+
+interface SettingsViewProps {
+  t: Translations;
+  settings: AppSettings;
+  simAccounts: SimAccount[];
+  sipAccounts: SipAccount[];
+  routingRules: RoutingRules;
+  contacts: Contact[];
+  callHistory: CallRecord[];
+  blockedNumbers: BlockedNumber[];
+  speedDial: SpeedDialMap;
+  emergencyContacts: EmergencyContact[];
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onAddBlocked: (number: string, label?: string) => void;
+  onRemoveBlocked: (id: string) => void;
+  onUpdateSpeedDial: (digit: string, contactId: string | null) => void;
+  onAddEmergency: (name: string, number: string, category: string) => void;
+  onRemoveEmergency: (id: string) => void;
+  onCallVoicemail: () => void;
+  onPlaceCall: (number: string, accountId: string) => void;
+  onExportContactsVcf: () => void;
+  onImportContactsVcf: (file: File) => void;
+  onExportBackup: () => void;
+  onImportBackup: (file: File) => void;
+  onResetAllData: () => void;
+  onLockNow: () => void;
+  onOpenBlueprint: () => void;
+  onOpenSip: () => void;
+  updateAvailable: boolean;
+  checkingUpdates: boolean;
+  updateStatusText: string | null;
+  lastCheckedAt: string | null;
+  onCheckForUpdates: () => void;
+  onApplyUpdate: () => void;
+}
+
+const ACCENT_OPTIONS: { id: AccentTheme; label: string; swatch: string }[] = [
+  { id: 'ocean', label: 'Ocean', swatch: '#2563EB' },
+  { id: 'emerald', label: 'Emerald', swatch: '#059669' },
+  { id: 'violet', label: 'Violet', swatch: '#6D28D9' },
+  { id: 'sunset', label: 'Sunset', swatch: '#C2410C' },
+  { id: 'rose', label: 'Rose', swatch: '#BE123C' },
+  { id: 'teal', label: 'Teal', swatch: '#0F766E' },
+  { id: 'graphite', label: 'Graphite', swatch: '#334155' },
+];
+
+export function SettingsView({
+  t,
+  settings,
+  simAccounts,
+  sipAccounts,
+  routingRules,
+  contacts,
+  callHistory,
+  blockedNumbers,
+  speedDial,
+  emergencyContacts,
+  onUpdateSettings,
+  onAddBlocked,
+  onRemoveBlocked,
+  onUpdateSpeedDial,
+  onAddEmergency,
+  onRemoveEmergency,
+  onCallVoicemail,
+  onPlaceCall,
+  onExportContactsVcf,
+  onImportContactsVcf,
+  onExportBackup,
+  onImportBackup,
+  onResetAllData,
+  onLockNow,
+  onOpenBlueprint,
+  onOpenSip,
+  updateAvailable,
+  checkingUpdates,
+  updateStatusText,
+  lastCheckedAt,
+  onCheckForUpdates,
+  onApplyUpdate,
+}: SettingsViewProps) {
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const vcfInputRef = useRef<HTMLInputElement | null>(null);
+  const [activeTool, setActiveTool] = useState<ActiveToolModal>(null);
+
+  return (
+    <div className="space-y-6 max-w-4xl">
+      <div>
+        <h1 className="text-xl font-bold tracking-tight text-[#0B1526] dark:text-[#F1F5F9]">
+          {t.settings.title}
+        </h1>
+        <p className="text-xs text-[#52647D] dark:text-[#94A3B8] mt-0.5">
+          Appearance, Default Phone App, Dual SIM, SIP Security, Privacy Blocking, and Tools
+        </p>
+      </div>
+
+      {/* Default Phone App / Install as Phone App */}
+      <section>
+        <PWAInstallButton variant="card" />
+      </section>
+
+      {/* Appearance & Language */}
+      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-5">
+        <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
+          {t.settings.appearance}
+        </h2>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <div className="text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-2">
+              Theme
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-[#F4F7FB] dark:bg-[#060B14] rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A]">
+              {(
+                [
+                  { id: 'system', label: 'System', icon: <Monitor className="w-3.5 h-3.5" /> },
+                  { id: 'light', label: t.settings.lightMode, icon: <Sun className="w-3.5 h-3.5" /> },
+                  { id: 'dark', label: t.settings.darkMode, icon: <Moon className="w-3.5 h-3.5" /> },
+                ] as { id: ThemeMode; label: string; icon: React.ReactNode }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onUpdateSettings({ theme: opt.id })}
+                  className={`flex-1 py-2 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                    settings.theme === opt.id
+                      ? 'bg-[var(--pd-accent)] text-white'
+                      : 'text-[#52647D] dark:text-[#94A3B8]'
+                  }`}
+                >
+                  {opt.icon}
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-2">
+              {t.settings.language}
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-[#F4F7FB] dark:bg-[#060B14] rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A]">
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ language: 'en' })}
+                className={`flex-1 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                  settings.language === 'en'
+                    ? 'bg-[var(--pd-accent)] text-white'
+                    : 'text-[#52647D] dark:text-[#94A3B8]'
+                }`}
+              >
+                English
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ language: 'bn' })}
+                className={`flex-1 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                  settings.language === 'bn'
+                    ? 'bg-[var(--pd-accent)] text-white'
+                    : 'text-[#52647D] dark:text-[#94A3B8]'
+                }`}
+              >
+                বাংলা
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Colour Theme Picker */}
+        <div>
+          <div className="text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-2.5">
+            Colour theme
+          </div>
+          <div className="flex flex-wrap gap-3">
+            {ACCENT_OPTIONS.map((opt) => {
+              const selected = settings.accentTheme === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onUpdateSettings({ accentTheme: opt.id })}
+                  className={`flex flex-col items-center gap-1.5 px-2.5 py-2 rounded-xl border transition-colors min-w-[66px] ${
+                    selected
+                      ? 'border-[var(--pd-accent)] bg-[#F4F7FB] dark:bg-[#111D33]'
+                      : 'border-transparent hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]/60'
+                  }`}
+                >
+                  <span
+                    className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-bold"
+                    style={{ backgroundColor: opt.swatch }}
+                  >
+                    {selected ? '✓' : ''}
+                  </span>
+                  <span className="text-[11px] font-medium text-[#0B1526] dark:text-[#E2E8F0]">
+                    {opt.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="border-t border-[#D8E2EE] dark:border-[#1E2E4A]">
+          <SettingToggle
+            label="Pure black (OLED black)"
+            description="Use true #000000 canvas in Dark mode to save battery on OLED displays."
+            checked={settings.pureBlackOled}
+            onChange={(v) => onUpdateSettings({ pureBlackOled: v })}
+          />
+        </div>
+      </section>
+
+      {/* Calling Defaults */}
+      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-3">
+        <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
+          {t.settings.calling}
+        </h2>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pb-2">
+          <div>
+            <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
+              Default Calling Account
+            </label>
+            <select
+              value={settings.defaultAccountId}
+              onChange={(e) => onUpdateSettings({ defaultAccountId: e.target.value })}
+              className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm text-[#0B1526] dark:text-[#F1F5F9]"
+            >
+              {simAccounts.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.label} · {s.carrier}
+                </option>
+              ))}
+              {sipAccounts.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
+              Calling Country
+            </label>
+            <select
+              value={settings.callingCountryCode}
+              onChange={(e) => {
+                const match = COUNTRY_CODES.find((c) => c.code === e.target.value);
+                onUpdateSettings({
+                  callingCountryCode: e.target.value,
+                  callingCountryName: match?.name ?? 'Bangladesh',
+                });
+              }}
+              className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm text-[#0B1526] dark:text-[#F1F5F9]"
+            >
+              {COUNTRY_CODES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.name} ({c.code})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
+              Voicemail Number
+            </label>
+            <div className="flex gap-1.5">
+              <input
+                type="tel"
+                value={settings.voicemailNumber}
+                onChange={(e) => onUpdateSettings({ voicemailNumber: e.target.value })}
+                className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm font-mono text-[#0B1526] dark:text-[#F1F5F9]"
+              />
+              <button
+                type="button"
+                onClick={onCallVoicemail}
+                className="min-w-[44px] h-11 rounded-xl bg-[var(--pd-accent)] hover:bg-[var(--pd-accent-hover)] text-white flex items-center justify-center shrink-0"
+                title="Call voicemail"
+                aria-label="Call voicemail"
+              >
+                <Voicemail className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="divide-y divide-[#D8E2EE] dark:divide-[#1E2E4A] border-t border-[#D8E2EE] dark:border-[#1E2E4A]">
+          <SettingToggle
+            label="Dial pad tones (DTMF)"
+            description="Play dual-tone frequencies when pressing dialpad numbers."
+            checked={settings.dtmfTones}
+            onChange={(v) => onUpdateSettings({ dtmfTones: v })}
+          />
+          <SettingToggle
+            label="Vibrate on keypress"
+            description="Trigger subtle haptic feedback on dialer buttons (supported devices)."
+            checked={settings.vibrateOnKeypress}
+            onChange={(v) => onUpdateSettings({ vibrateOnKeypress: v })}
+          />
+          <SettingToggle
+            label="Call Recording"
+            description={`Folder: ${settings.recordingFolder} · Subject to local consent laws.`}
+            checked={settings.callRecordingEnabled}
+            onChange={(v) => onUpdateSettings({ callRecordingEnabled: v })}
+          />
+          <div className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="text-sm font-medium text-[#0B1526] dark:text-[#F1F5F9]">Ringtone</div>
+              <div className="text-xs text-[#52647D] dark:text-[#94A3B8]">
+                Preview and choose incoming call alert sound.
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                value={settings.ringtone}
+                onChange={(e) => onUpdateSettings({ ringtone: e.target.value as RingtoneId })}
+                className="h-10 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm text-[#0B1526] dark:text-[#F1F5F9]"
+              >
+                <option value="modern">Modern Chime</option>
+                <option value="classic">Classic Business</option>
+                <option value="pulse">Soft Pulse</option>
+                <option value="digital">Digital Tone</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => playRingtoneBurst(settings.ringtone)}
+                className="inline-flex items-center gap-1.5 px-3 h-10 rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-medium text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#EBF1F8] dark:hover:bg-[#111D33] whitespace-nowrap"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                Preview
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Call Screen */}
+      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-2">
+        <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9] mb-1">
+          Call Screen
+        </h2>
+        <div className="divide-y divide-[#D8E2EE] dark:divide-[#1E2E4A]">
+          <SettingToggle
+            label="Ring timer"
+            description="Display elapsed seconds while an incoming or outgoing call is ringing."
+            checked={settings.ringTimerEnabled}
+            onChange={(v) => onUpdateSettings({ ringTimerEnabled: v })}
+          />
+          <SettingToggle
+            label="Call timer"
+            description="Display live call duration counter during active calls."
+            checked={settings.callTimerEnabled}
+            onChange={(v) => onUpdateSettings({ callTimerEnabled: v })}
+          />
+          <SettingToggle
+            label="Full-screen incoming alert"
+            description="Show full-screen Answer and Reject controls over the lock screen."
+            checked={settings.incomingCallFullScreen}
+            onChange={(v) => onUpdateSettings({ incomingCallFullScreen: v })}
+          />
+          <div className="py-3.5 flex items-center justify-between gap-4">
+            <div>
+              <div className="text-sm font-medium text-[#0B1526] dark:text-[#F1F5F9]">
+                Caller ID source
+              </div>
+              <div className="text-xs text-[#52647D] dark:text-[#94A3B8]">
+                Control what is displayed on the active call screen.
+              </div>
+            </div>
+            <select
+              value={settings.callerIdMode}
+              onChange={(e) =>
+                onUpdateSettings({ callerIdMode: e.target.value as CallerIdMode })
+              }
+              className="h-10 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm text-[#0B1526] dark:text-[#F1F5F9]"
+            >
+              <option value="saved">Saved contacts</option>
+              <option value="history">Contacts & history</option>
+              <option value="minimal">Number only</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      {/* SIP Engine & Diagnostics */}
+      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-2">
+        <div className="flex items-center justify-between gap-3 mb-1">
+          <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
+            {t.settings.sipEngine}
+          </h2>
+          <button
+            type="button"
+            onClick={onOpenSip}
+            className="text-xs font-semibold text-[var(--pd-accent)] hover:underline whitespace-nowrap"
+          >
+            Manage ({sipAccounts.filter((s) => s.status === 'registered').length}/{sipAccounts.length})
+          </button>
+        </div>
+
+        <div className="divide-y divide-[#D8E2EE] dark:divide-[#1E2E4A]">
+          <SettingToggle
+            label="Background push"
+            description="Use high-priority FCM push notifications to wake SIP accounts."
+            checked={settings.backgroundPush}
+            onChange={(v) => onUpdateSettings({ backgroundPush: v })}
+          />
+          <SettingToggle
+            label="Auto registration & reconnect"
+            description="Keep enabled SIP accounts registered across network transitions."
+            checked={settings.autoRegistration}
+            onChange={(v) => onUpdateSettings({ autoRegistration: v, autoReconnect: v })}
+          />
+          <SettingToggle
+            label="Low internet mode"
+            description="Prefer compact low-bitrate audio codecs on slow mobile connections."
+            checked={settings.lowInternetMode}
+            onChange={(v) => onUpdateSettings({ lowInternetMode: v })}
+          />
+          <div className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="text-sm font-medium text-[#0B1526] dark:text-[#F1F5F9]">
+                SIP audio security
+              </div>
+              <div className="text-xs text-[#52647D] dark:text-[#94A3B8]">
+                Select encrypted SRTP or legacy RTP media negotiation.
+              </div>
+            </div>
+            <select
+              value={settings.sipAudioSecurity}
+              onChange={(e) =>
+                onUpdateSettings({ sipAudioSecurity: e.target.value as SipAudioSecurity })
+              }
+              className="h-10 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm text-[#0B1526] dark:text-[#F1F5F9]"
+            >
+              <option value="srtp">SRTP / TLS (Encrypted)</option>
+              <option value="auto">Auto negotiate</option>
+              <option value="legacy">Legacy RTP (Unencrypted)</option>
+            </select>
+          </div>
+          <ActionRow
+            icon={<Activity className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />}
+            title="SIP diagnostics"
+            subtitle="Inspect network, session lock, encryption, and failover readiness"
+            onClick={() => setActiveTool('diagnostics')}
+          />
+        </div>
+      </section>
+
+      {/* Privacy & Security */}
+      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-2">
+        <div className="flex items-center gap-2 mb-1">
+          <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+          <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
+            {t.settings.securityPrivacy}
+          </h2>
+        </div>
+
+        <div className="divide-y divide-[#D8E2EE] dark:divide-[#1E2E4A]">
+          <ActionRow
+            icon={<Ban className="w-4 h-4 text-rose-600 dark:text-rose-400" />}
+            title="Blocked numbers"
+            subtitle={`${blockedNumbers.length} blocked number${blockedNumbers.length === 1 ? '' : 's'}`}
+            onClick={() => setActiveTool('blocked')}
+          />
+          <SettingToggle
+            label="Block unknown callers"
+            description="Silence incoming calls from numbers not saved in your contacts."
+            checked={settings.blockUnknownCallers}
+            onChange={(v) => onUpdateSettings({ blockUnknownCallers: v })}
+          />
+          <SettingToggle
+            label="Block private numbers"
+            description="Reject hidden or withheld caller ID calls."
+            checked={settings.blockPrivateNumbers}
+            onChange={(v) => onUpdateSettings({ blockPrivateNumbers: v })}
+          />
+          <SettingToggle
+            label="Block payphones"
+            description="Filter out calls flagged as public payphones."
+            checked={settings.blockPayphones}
+            onChange={(v) => onUpdateSettings({ blockPayphones: v })}
+          />
+          <div className="py-3.5 space-y-3">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <div className="text-sm font-medium text-[#0B1526] dark:text-[#F1F5F9]">
+                  App lock (4-digit PIN)
+                </div>
+                <div className="text-xs text-[#52647D] dark:text-[#94A3B8]">
+                  Require a PIN before accessing dialer, history, and SIP settings.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.appLockEnabled}
+                onChange={(e) => onUpdateSettings({ appLockEnabled: e.target.checked })}
+                className="w-5 h-5 mt-0.5 accent-[var(--pd-accent)] shrink-0"
+              />
+            </div>
+            {settings.appLockEnabled && (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={settings.appLockPin}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      appLockPin: e.target.value.replace(/[^0-9]/g, '').slice(0, 4),
+                    })
+                  }
+                  placeholder="4-digit PIN"
+                  className="w-28 h-9 px-3 rounded-lg bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm font-mono tracking-widest text-center"
+                />
+                <button
+                  type="button"
+                  onClick={onLockNow}
+                  className="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-semibold text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Lock Now
+                </button>
+              </div>
+            )}
+          </div>
+          <SettingToggle
+            label="Android Keystore & log redaction"
+            description="AES-256-GCM encryption for SIP passwords and redacted release logs."
+            checked={settings.keystoreEncryptionEnabled}
+            onChange={(v) =>
+              onUpdateSettings({ keystoreEncryptionEnabled: v, redactSensitiveLogs: v })
+            }
+          />
+        </div>
+      </section>
+
+      {/* Data & Tools */}
+      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-3">
+        <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
+          Data & Tools
+        </h2>
+
+        <div className="divide-y divide-[#D8E2EE] dark:divide-[#1E2E4A]">
+          <ActionRow
+            icon={<BarChart3 className="w-4 h-4 text-[var(--pd-accent)]" />}
+            title="Call statistics"
+            subtitle={`${callHistory.length} recorded calls · view breakdown`}
+            onClick={() => setActiveTool('stats')}
+          />
+          <ActionRow
+            icon={<Star className="w-4 h-4 text-amber-500" />}
+            title="Speed dial"
+            subtitle={`${Object.values(speedDial).filter(Boolean).length} assigned keypad shortcuts (hold 2–9)`}
+            onClick={() => setActiveTool('speedDial')}
+          />
+          <ActionRow
+            icon={<ShieldAlert className="w-4 h-4 text-rose-500" />}
+            title="Emergency contacts"
+            subtitle={`${emergencyContacts.length} quick-dial hotlines`}
+            onClick={() => setActiveTool('emergency')}
+          />
+          <ActionRow
+            icon={<FileText className="w-4 h-4 text-[#52647D] dark:text-[#94A3B8]" />}
+            title="Open-source licences"
+            subtitle="Third-party libraries and notices"
+            onClick={() => setActiveTool('licences')}
+          />
+        </div>
+
+        <div className="pt-3 flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onExportContactsVcf}
+            className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-semibold text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Export VCF
+          </button>
+
+          <input
+            ref={vcfInputRef}
+            type="file"
+            accept=".vcf,text/vcard"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) onImportContactsVcf(file);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => vcfInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-semibold text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] whitespace-nowrap"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Import VCF
+          </button>
+
+          <button
+            type="button"
+            onClick={onExportBackup}
+            className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl bg-[var(--pd-accent)] hover:bg-[var(--pd-accent-hover)] text-white text-xs font-semibold whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            {t.settings.exportBackup}
+          </button>
+
+          <input
+            ref={backupInputRef}
+            type="file"
+            accept="application/json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) onImportBackup(file);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => backupInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] text-xs font-semibold whitespace-nowrap"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            {t.settings.importBackup}
+          </button>
+
+          <button
+            type="button"
+            onClick={onResetAllData}
+            className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-semibold whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset Demo
+          </button>
+        </div>
+      </section>
+
+      {/* About & Development */}
+      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <img
+              src="/pwa-192x192.png"
+              alt="ProDialer"
+              className="w-9 h-9 rounded-xl object-cover border border-[#D8E2EE] dark:border-[#1E2E4A]"
+            />
+            <div>
+              <h2 className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9] leading-tight">
+                {t.settings.about}
+              </h2>
+              <p className="text-xs font-mono text-[#52647D] dark:text-[#94A3B8]">
+                com.prodialer · v1.0.0
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenBlueprint}
+            className="text-xs font-semibold text-[var(--pd-accent)] hover:underline whitespace-nowrap"
+          >
+            Android Code →
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-[#D8E2EE] dark:border-[#1E2E4A]">
+          <div className="space-y-1">
+            <div className="text-xs text-[#52647D] dark:text-[#94A3B8]">Development</div>
+            <div className="text-sm font-bold text-[#0B1526] dark:text-[#F1F5F9]">
+              Khandaker Sabbir Hossain
+            </div>
+            <a
+              href="https://www.khandakersabbir.com"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--pd-accent)] hover:underline break-all"
+            >
+              <Globe className="w-3.5 h-3.5 shrink-0" />
+              <span>www.khandakersabbir.com</span>
+              <ExternalLink className="w-3 h-3 shrink-0" />
+            </a>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-xs text-[#52647D] dark:text-[#94A3B8]">App Website</div>
+            <a
+              href="https://prodialer.ai.studio"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--pd-accent)] hover:underline break-all"
+            >
+              <Globe className="w-4 h-4 shrink-0" />
+              <span>https://prodialer.ai.studio</span>
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+            </a>
+          </div>
+        </div>
+
+        {/* Auto-Update & Manual Update Button */}
+        <div className="pt-3 border-t border-[#D8E2EE] dark:border-[#1E2E4A] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="text-sm font-medium text-[#0B1526] dark:text-[#F1F5F9]">
+              App Updates (Auto-update enabled)
+            </div>
+            <div className="text-xs text-[#52647D] dark:text-[#94A3B8] mt-0.5">
+              {updateStatusText
+                ? updateStatusText
+                : lastCheckedAt
+                ? `Last checked at ${lastCheckedAt}`
+                : 'Checks automatically in the background for new versions.'}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {updateAvailable ? (
+              <button
+                type="button"
+                onClick={onApplyUpdate}
+                className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Update Now
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={checkingUpdates}
+                onClick={onCheckForUpdates}
+                className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl bg-[var(--pd-accent)] hover:bg-[var(--pd-accent-hover)] disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdates ? 'animate-spin' : ''}`} />
+                {checkingUpdates ? 'Checking...' : 'Check for Updates'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#52647D] dark:text-[#94A3B8] pt-1 font-mono tabular-nums">
+          <span>Min SDK 26 · Target SDK 35</span>
+          <span aria-hidden="true">·</span>
+          <span>Kotlin 2.0.21 · AGP 8.9.2</span>
+          <span aria-hidden="true">·</span>
+          <span>Compose BOM 2025.02.00</span>
+        </div>
+      </section>
+
+      <SettingsToolsModals
+        activeModal={activeTool}
+        onClose={() => setActiveTool(null)}
+        callHistory={callHistory}
+        contacts={contacts}
+        sipAccounts={sipAccounts}
+        routingRules={routingRules}
+        settings={settings}
+        blockedNumbers={blockedNumbers}
+        speedDial={speedDial}
+        emergencyContacts={emergencyContacts}
+        onAddBlocked={onAddBlocked}
+        onRemoveBlocked={onRemoveBlocked}
+        onUpdateSpeedDial={onUpdateSpeedDial}
+        onAddEmergency={onAddEmergency}
+        onRemoveEmergency={onRemoveEmergency}
+        onPlaceCall={onPlaceCall}
+      />
+    </div>
+  );
+}
+
+function SettingToggle({
+  label,
+  description,
+  checked,
+  onChange,
+}: {
+  label: string;
+  description: string;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  return (
+    <label className="py-3.5 flex items-start justify-between gap-4 cursor-pointer">
+      <div>
+        <div className="text-sm font-medium text-[#0B1526] dark:text-[#F1F5F9]">{label}</div>
+        <div className="text-xs text-[#52647D] dark:text-[#94A3B8] mt-0.5">{description}</div>
+      </div>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="w-5 h-5 mt-0.5 accent-[var(--pd-accent)] shrink-0"
+      />
+    </label>
+  );
+}
+
+function ActionRow({
+  icon,
+  title,
+  subtitle,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  subtitle: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="w-full py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#F4F7FB]/70 dark:hover:bg-[#111D33]/50 -mx-2 px-2 rounded-xl transition-colors"
+    >
+      <div className="flex items-center gap-3 min-w-0">
+        <div className="w-9 h-9 rounded-xl bg-[#F4F7FB] dark:bg-[#111D33] border border-[#D8E2EE] dark:border-[#1E2E4A] flex items-center justify-center shrink-0">
+          {icon}
+        </div>
+        <div className="min-w-0">
+          <div className="text-sm font-medium text-[#0B1526] dark:text-[#F1F5F9] truncate">
+            {title}
+          </div>
+          <div className="text-xs text-[#52647D] dark:text-[#94A3B8] truncate">{subtitle}</div>
+        </div>
+      </div>
+      <ChevronRight className="w-4 h-4 text-[#94A3B8] shrink-0" />
+    </button>
+  );
+}
