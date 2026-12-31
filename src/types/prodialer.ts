@@ -51,6 +51,9 @@ export interface SipAccount {
   port: number;
   transport: TransportProtocol;
   stunServer: string;
+  turnServer?: string;
+  turnUsername?: string;
+  turnPassword?: string;
   backupProxy: string;
   enabled: boolean;
   priority: number;
@@ -103,6 +106,15 @@ export interface CallRecord {
   accountKind: 'sim' | 'sip';
   carrierName?: string;
   failoverNote?: string;
+  rtpTxPackets?: number;
+  rtpRxPackets?: number;
+  audioState?: string;
+  audioCodec?: string;
+  natMode?: string;
+  algDetected?: boolean;
+  audioFailureReason?: string;
+  audioRoute?: string;
+  rtpRemoteEndpoint?: string;
 }
 
 export interface BlockedNumber {
@@ -162,6 +174,18 @@ export interface ActiveCall {
   bluetoothAvailable?: boolean;
   recording: boolean;
   isNativeCall?: boolean;
+  rtpTxPackets?: number;
+  rtpRxPackets?: number;
+  audioState?: string;
+  audioCodec?: string;
+  natMode?: string;
+  algDetected?: boolean;
+  audioFailureReason?: string;
+  audioRoute?: string;
+  rtpLocalEndpoint?: string;
+  rtpRemoteEndpoint?: string;
+  micReady?: boolean;
+  speakerReady?: boolean;
 }
 
 export interface AppSettings {

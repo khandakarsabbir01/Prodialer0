@@ -127,6 +127,10 @@ interface NativePluginApi {
       password: string;
       enabled: boolean;
       callMode?: string;
+      stunServer?: string;
+      turnServer?: string;
+      turnUsername?: string;
+      turnPassword?: string;
     }>;
   }) => Promise<{ ok: boolean; count?: number; error?: string }>;
   placeSipCall: (payload: {
@@ -142,6 +146,10 @@ interface NativePluginApi {
     authUsername?: string;
     password?: string;
     callMode?: string;
+    stunServer?: string;
+    turnServer?: string;
+    turnUsername?: string;
+    turnPassword?: string;
   }) => Promise<{ launched: boolean; mode?: string; noHandler?: boolean; error?: string }>;
   getActiveNativeCall: () => Promise<NativeCallStateEvent>;
   answerNativeCall: () => Promise<{ ok: boolean }>;
@@ -178,6 +186,18 @@ export interface NativeCallStateEvent {
   bluetoothAvailable?: boolean;
   hold?: boolean;
   error?: string;
+  txPackets?: number;
+  rxPackets?: number;
+  codec?: string;
+  natMode?: string;
+  algDetected?: boolean;
+  audioState?: string;
+  failureReason?: string;
+  audioRoute?: string;
+  rtpLocalEndpoint?: string;
+  rtpRemoteEndpoint?: string;
+  micReady?: boolean;
+  speakerReady?: boolean;
 }
 
 export interface NativeSipRegistrationEvent {
@@ -554,6 +574,10 @@ export async function nativeRegisterSipAccounts(
     password: string;
     enabled: boolean;
     callMode?: string;
+    stunServer?: string;
+    turnServer?: string;
+    turnUsername?: string;
+    turnPassword?: string;
   }>
 ): Promise<boolean> {
   const plugin = getNativePlugin();
@@ -580,6 +604,10 @@ export async function nativePlaceSipCall(
     authUsername?: string;
     password?: string;
     callMode?: string;
+    stunServer?: string;
+    turnServer?: string;
+    turnUsername?: string;
+    turnPassword?: string;
   }
 ): Promise<{ launched: boolean; mode?: string; noHandler?: boolean; error?: string }> {
   const plugin = getNativePlugin();

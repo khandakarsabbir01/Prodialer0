@@ -309,6 +309,10 @@ export default function App() {
       password: acc.password,
       enabled: acc.enabled,
       callMode: acc.callMode || 'both',
+      stunServer: acc.stunServer || '',
+      turnServer: acc.turnServer || '',
+      turnUsername: acc.turnUsername || '',
+      turnPassword: acc.turnPassword || '',
     }));
     void nativeRegisterSipAccounts(payload);
   }, [sipAccounts]);
@@ -728,6 +732,10 @@ export default function App() {
             authUsername: activeSip.authUsername || activeSip.username,
             password: activeSip.password,
             callMode: activeSip.callMode || 'both',
+            stunServer: activeSip.stunServer || '',
+            turnServer: activeSip.turnServer || '',
+            turnUsername: activeSip.turnUsername || '',
+            turnPassword: activeSip.turnPassword || '',
           }).then((res) => {
             if (res.launched) {
               pushToast(
@@ -846,10 +854,60 @@ export default function App() {
   // Sync real Android Telecom & built-in SIP calls into ActiveCallOverlay
   useEffect(() => {
     if (!isNativeAndroid()) return;
+    const savedEndedCallIds = new Set<string>();
     const applyNativeEvent = (ev: NativeCallStateEvent) => {
       if (!ev || !ev.active || ev.phase === 'ended') {
         if (ev?.error) {
           pushToast(ev.error, 'error');
+        }
+        // Persist ended built-in SIP calls with final RTP TX/RX & audio diagnostics
+        if (
+          ev?.accountKind === 'sip' &&
+          ev.callId &&
+          !savedEndedCallIds.has(ev.callId)
+        ) {
+          savedEndedCallIds.add(ev.callId);
+          const num = ev.number?.trim() || '';
+          const matched = num
+            ? contactsRef.current.find((c) => phonesMatchExact(c.phone, num))
+            : undefined;
+          const startedAt = ev.startedAt && ev.startedAt > 0 ? ev.startedAt : 0;
+          const durationSec = startedAt > 0 ? Math.max(1, Math.floor((Date.now() - startedAt) / 1000)) : 0;
+          const ringDurationSec =
+            ev.ringStartedAt && ev.ringStartedAt > 0
+              ? Math.max(1, Math.round(((startedAt || Date.now()) - ev.ringStartedAt) / 1000))
+              : undefined;
+          const recType: CallRecord['type'] =
+            ev.direction === 'incoming'
+              ? durationSec > 0
+                ? 'incoming'
+                : 'missed'
+              : 'outgoing';
+          const sipRec: CallRecord = {
+            id: `sip-${ev.callId}`,
+            contactId: matched?.id,
+            callerName: matched?.name || ev.displayName?.trim() || (num ? 'Unknown Number' : 'SIP Call'),
+            phoneNumber: num || 'SIP Call',
+            type: recType,
+            timestamp: new Date().toISOString(),
+            durationSec,
+            ringDurationSec,
+            accountId: ev.accountId || 'sip-1',
+            accountLabel: ev.accountLabel || 'SIP',
+            accountKind: 'sip',
+            rtpTxPackets: typeof ev.txPackets === 'number' ? ev.txPackets : undefined,
+            rtpRxPackets: typeof ev.rxPackets === 'number' ? ev.rxPackets : undefined,
+            audioState: ev.audioState,
+            audioCodec: ev.codec || undefined,
+            natMode: ev.natMode || undefined,
+            algDetected: Boolean(ev.algDetected),
+            audioFailureReason: ev.failureReason || ev.error || undefined,
+            audioRoute: ev.audioRoute || undefined,
+            rtpRemoteEndpoint: ev.rtpRemoteEndpoint || undefined,
+          };
+          setCallHistory((prev) =>
+            prev.some((r) => r.id === sipRec.id) ? prev : [sipRec, ...prev]
+          );
         }
         setActiveCall((prev) => (prev?.isNativeCall ? null : prev));
         return;
@@ -882,6 +940,18 @@ export default function App() {
         bluetoothAvailable: Boolean(ev.bluetoothAvailable),
         recording: false,
         isNativeCall: true,
+        rtpTxPackets: kind === 'sip' && typeof ev.txPackets === 'number' ? ev.txPackets : undefined,
+        rtpRxPackets: kind === 'sip' && typeof ev.rxPackets === 'number' ? ev.rxPackets : undefined,
+        audioState: kind === 'sip' ? ev.audioState : undefined,
+        audioCodec: kind === 'sip' ? ev.codec || undefined : undefined,
+        natMode: kind === 'sip' ? ev.natMode || undefined : undefined,
+        algDetected: kind === 'sip' ? Boolean(ev.algDetected) : undefined,
+        audioFailureReason: kind === 'sip' ? ev.failureReason || undefined : undefined,
+        audioRoute: kind === 'sip' ? ev.audioRoute || undefined : undefined,
+        rtpLocalEndpoint: kind === 'sip' ? ev.rtpLocalEndpoint || undefined : undefined,
+        rtpRemoteEndpoint: kind === 'sip' ? ev.rtpRemoteEndpoint || undefined : undefined,
+        micReady: kind === 'sip' ? ev.micReady : undefined,
+        speakerReady: kind === 'sip' ? ev.speakerReady : undefined,
       }));
     };
 

@@ -223,6 +223,20 @@ public class ProDialerNativePlugin extends Plugin {
         if (snap.error != null && !snap.error.isEmpty()) {
             obj.put("error", snap.error);
         }
+        obj.put("txPackets", snap.txPackets);
+        obj.put("rxPackets", snap.rxPackets);
+        obj.put("codec", snap.codec != null ? snap.codec : "");
+        obj.put("natMode", snap.natMode != null ? snap.natMode : "local");
+        obj.put("algDetected", snap.algDetected);
+        obj.put("audioState", snap.audioState != null ? snap.audioState : "connecting");
+        if (snap.failureReason != null && !snap.failureReason.isEmpty()) {
+            obj.put("failureReason", snap.failureReason);
+        }
+        obj.put("audioRoute", snap.audioRoute != null ? snap.audioRoute : "earpiece");
+        obj.put("rtpLocalEndpoint", snap.rtpLocalEndpoint != null ? snap.rtpLocalEndpoint : "");
+        obj.put("rtpRemoteEndpoint", snap.rtpRemoteEndpoint != null ? snap.rtpRemoteEndpoint : "");
+        obj.put("micReady", snap.micReady);
+        obj.put("speakerReady", snap.speakerReady);
         return obj;
     }
 
@@ -1667,7 +1681,11 @@ public class ProDialerNativePlugin extends Plugin {
                         obj.optString("username", ""),
                         obj.optString("authUsername", ""),
                         obj.optString("password", ""),
-                        obj.optString("callMode", "both")
+                        obj.optString("callMode", "both"),
+                        obj.optString("stunServer", ""),
+                        obj.optString("turnServer", ""),
+                        obj.optString("turnUsername", ""),
+                        obj.optString("turnPassword", "")
                     ));
                 }
             }
@@ -1869,6 +1887,10 @@ public class ProDialerNativePlugin extends Plugin {
         String shortLabel = call.getString("shortLabel", "SIP").trim();
         String transport = call.getString("transport", "UDP").trim().toUpperCase(Locale.US);
         String callMode = call.getString("callMode", "both").trim();
+        String stunServer = call.getString("stunServer", "").trim();
+        String turnServer = call.getString("turnServer", "").trim();
+        String turnUsername = call.getString("turnUsername", "").trim();
+        String turnPassword = call.getString("turnPassword", "");
         int port = call.getInt("port", 5060);
         Context ctx = getContext();
 
@@ -1910,7 +1932,11 @@ public class ProDialerNativePlugin extends Plugin {
                 username,
                 authUsername,
                 password,
-                callMode
+                callMode,
+                stunServer,
+                turnServer,
+                turnUsername,
+                turnPassword
             );
             boolean started = ProDialerSipEngine.getInstance(ctx).startOutgoingCall(cfg, rawNumber);
             JSObject res = new JSObject();

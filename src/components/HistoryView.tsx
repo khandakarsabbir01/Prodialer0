@@ -432,6 +432,61 @@ export function HistoryView({
                               {formatTimeShort(rec.timestamp)} ·{' '}
                               {rec.durationSec > 0 ? formatDuration(rec.durationSec) : 'Not connected'}
                             </div>
+                            {rec.accountKind === 'sip' &&
+                              (typeof rec.rtpTxPackets === 'number' ||
+                                typeof rec.rtpRxPackets === 'number' ||
+                                rec.audioState ||
+                                rec.audioFailureReason) && (() => {
+                                const stateLabels: Record<string, string> = {
+                                  two_way: 'Two-Way',
+                                  tx_only: 'TX Only',
+                                  rx_only: 'RX Only',
+                                  no_audio: 'No Audio',
+                                  hold: 'Hold',
+                                  muted: 'Muted',
+                                  codec_error: 'Codec Error',
+                                  speaker_error: 'Speaker Error',
+                                  connecting: 'Connecting',
+                                };
+                                const stateText = rec.audioState
+                                  ? stateLabels[rec.audioState] ?? rec.audioState
+                                  : '';
+                                const isWarn =
+                                  rec.audioState === 'tx_only' ||
+                                  rec.audioState === 'rx_only' ||
+                                  rec.audioState === 'no_audio' ||
+                                  rec.audioState === 'codec_error' ||
+                                  rec.audioState === 'speaker_error' ||
+                                  Boolean(rec.algDetected);
+                                return (
+                                  <div className="mt-1 space-y-0.5 text-[10px] font-mono tabular-nums">
+                                    <div
+                                      className={
+                                        isWarn
+                                          ? 'text-amber-600 dark:text-amber-400'
+                                          : 'text-emerald-600 dark:text-emerald-400'
+                                      }
+                                    >
+                                      {[
+                                        rec.audioCodec,
+                                        stateText,
+                                        typeof rec.rtpTxPackets === 'number' || typeof rec.rtpRxPackets === 'number'
+                                          ? `TX ${rec.rtpTxPackets ?? 0} / RX ${rec.rtpRxPackets ?? 0}`
+                                          : '',
+                                        rec.natMode ? rec.natMode.toUpperCase() : '',
+                                        rec.algDetected ? 'SIP ALG' : '',
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                    </div>
+                                    {rec.audioFailureReason && (
+                                      <div className="font-sans text-[10px] text-rose-600 dark:text-rose-400 leading-snug">
+                                        {rec.audioFailureReason}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                           </div>
                         </div>
 

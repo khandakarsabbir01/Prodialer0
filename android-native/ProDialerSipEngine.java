@@ -39,6 +39,7 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -51,6 +52,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -87,6 +89,10 @@ public class ProDialerSipEngine {
         public final String authUsername;
         public final String password;
         public final String callMode; // both | incoming_only | outgoing_only
+        public final String stunServer;
+        public final String turnServer;
+        public final String turnUsername;
+        public final String turnPassword;
 
         public SipAccountConfig(
             String id,
@@ -101,6 +107,26 @@ public class ProDialerSipEngine {
             String password,
             String callMode
         ) {
+            this(id, name, shortLabel, host, domain, port, transport, username, authUsername, password, callMode, "", "", "", "");
+        }
+
+        public SipAccountConfig(
+            String id,
+            String name,
+            String shortLabel,
+            String host,
+            String domain,
+            int port,
+            String transport,
+            String username,
+            String authUsername,
+            String password,
+            String callMode,
+            String stunServer,
+            String turnServer,
+            String turnUsername,
+            String turnPassword
+        ) {
             this.id = id != null ? id : "";
             this.name = name != null && !name.isEmpty() ? name : "SIP";
             this.shortLabel = shortLabel != null && !shortLabel.isEmpty() ? shortLabel : "SIP";
@@ -114,6 +140,10 @@ public class ProDialerSipEngine {
                 : this.username;
             this.password = password != null ? password : "";
             this.callMode = callMode != null && !callMode.isEmpty() ? callMode : "both";
+            this.stunServer = stunServer != null ? stunServer.trim() : "";
+            this.turnServer = turnServer != null ? turnServer.trim() : "";
+            this.turnUsername = turnUsername != null ? turnUsername.trim() : "";
+            this.turnPassword = turnPassword != null ? turnPassword : "";
         }
     }
 
@@ -150,6 +180,18 @@ public class ProDialerSipEngine {
         public final boolean bluetoothAvailable;
         public final boolean hold;
         public final String error;
+        public final long txPackets;
+        public final long rxPackets;
+        public final String codec;
+        public final String natMode;
+        public final boolean algDetected;
+        public final String audioState;
+        public final String failureReason;
+        public final String audioRoute;
+        public final String rtpLocalEndpoint;
+        public final String rtpRemoteEndpoint;
+        public final boolean micReady;
+        public final boolean speakerReady;
 
         public SipCallSnapshot(
             boolean active,
@@ -167,7 +209,19 @@ public class ProDialerSipEngine {
             boolean bluetooth,
             boolean bluetoothAvailable,
             boolean hold,
-            String error
+            String error,
+            long txPackets,
+            long rxPackets,
+            String codec,
+            String natMode,
+            boolean algDetected,
+            String audioState,
+            String failureReason,
+            String audioRoute,
+            String rtpLocalEndpoint,
+            String rtpRemoteEndpoint,
+            boolean micReady,
+            boolean speakerReady
         ) {
             this.active = active;
             this.callId = callId;
@@ -185,6 +239,18 @@ public class ProDialerSipEngine {
             this.bluetoothAvailable = bluetoothAvailable;
             this.hold = hold;
             this.error = error;
+            this.txPackets = txPackets;
+            this.rxPackets = rxPackets;
+            this.codec = codec != null ? codec : "";
+            this.natMode = natMode != null ? natMode : "local";
+            this.algDetected = algDetected;
+            this.audioState = audioState != null ? audioState : "connecting";
+            this.failureReason = failureReason;
+            this.audioRoute = audioRoute != null ? audioRoute : "earpiece";
+            this.rtpLocalEndpoint = rtpLocalEndpoint != null ? rtpLocalEndpoint : "";
+            this.rtpRemoteEndpoint = rtpRemoteEndpoint != null ? rtpRemoteEndpoint : "";
+            this.micReady = micReady;
+            this.speakerReady = speakerReady;
         }
     }
 
@@ -229,6 +295,14 @@ public class ProDialerSipEngine {
         this.appContext = context.getApplicationContext();
         ensureCallChannel();
         scheduler.scheduleAtFixedRate(this::tickMaintenance, 25, 25, TimeUnit.SECONDS);
+        scheduler.scheduleAtFixedRate(this::tickCallTelemetry, 2, 2, TimeUnit.SECONDS);
+    }
+
+    private void tickCallTelemetry() {
+        ActiveSipCall call = activeCall;
+        if (call != null && "active".equals(call.phase)) {
+            emitCallSnapshot(call, null);
+        }
     }
 
     public void setListener(EngineListener l) {
@@ -264,9 +338,15 @@ public class ProDialerSipEngine {
             }
         }
 
-        // Remove sessions that are no longer enabled/present
+        // Remove sessions that are no longer enabled/present — NEVER kill a session with an active call!
+        ActiveSipCall currentCall = activeCall;
         for (String existingId : sessions.keySet()) {
             if (!next.containsKey(existingId)) {
+                SipAccountSession existing = sessions.get(existingId);
+                if (currentCall != null && currentCall.session == existing) {
+                    Log.w(TAG, "Skipping removal of SIP session " + existingId + " while call is active");
+                    continue;
+                }
                 SipAccountSession removed = sessions.remove(existingId);
                 accountConfigs.remove(existingId);
                 if (removed != null) removed.close();
@@ -284,16 +364,19 @@ public class ProDialerSipEngine {
                 || !prev.transport.equals(cfg.transport)
                 || !prev.username.equals(cfg.username)
                 || !prev.authUsername.equals(cfg.authUsername)
-                || !prev.password.equals(cfg.password);
+                || !prev.password.equals(cfg.password)
+                || !prev.stunServer.equals(cfg.stunServer);
 
-            if (session == null || changed) {
+            boolean callOnSession = (currentCall != null && currentCall.session == session);
+            if (session == null || (changed && !callOnSession)) {
                 if (session != null) session.close();
                 SipAccountSession created = new SipAccountSession(cfg);
                 sessions.put(cfg.id, created);
                 created.start();
             } else {
                 session.updateConfig(cfg);
-                if (!session.registered || (System.currentTimeMillis() - session.lastRegisterAt) > 60000L) {
+                long refreshMs = Math.max(45000L, Math.min(240000L, session.regExpiresSec * 750L));
+                if (!callOnSession && (!session.registered || (System.currentTimeMillis() - session.lastRegisterAt) > refreshMs)) {
                     session.triggerRegister();
                 }
             }
@@ -302,10 +385,14 @@ public class ProDialerSipEngine {
 
     private void tickMaintenance() {
         long now = System.currentTimeMillis();
+        ActiveSipCall currentCall = activeCall;
         for (SipAccountSession s : sessions.values()) {
             try {
                 s.sendKeepalive();
-                if (!s.registered || (now - s.lastRegisterAt) > 85000L) {
+                // Avoid churning REGISTER mid-call unless registration is actually missing
+                boolean callOnSession = (currentCall != null && currentCall.session == s);
+                long refreshMs = Math.max(45000L, Math.min(240000L, s.regExpiresSec * 750L));
+                if (!s.registered || (!callOnSession && (now - s.lastRegisterAt) > refreshMs)) {
                     s.triggerRegister();
                 }
             } catch (Exception ignored) {
@@ -361,11 +448,13 @@ public class ProDialerSipEngine {
                 activeCall = call;
                 call.phase = "connecting";
                 call.ringStartedAt = System.currentTimeMillis();
+                // Discover NAT-mapped public RTP endpoint via RFC 5389 STUN directly on call's RTP socket
+                discoverStunForCall(call);
                 postCallNotification(call);
                 emitCallSnapshot(call, null);
 
                 // Start INVITE
-                activeSession.sendInvite(call, null, false);
+                activeSession.sendInvite(call, null, false, null, false);
             } catch (Exception e) {
                 emitCallEndedWithError(cfg, number, e.getMessage() != null ? e.getMessage() : "SIP call failed");
             }
@@ -381,6 +470,10 @@ public class ProDialerSipEngine {
                 if (call.toTag == null || call.toTag.isEmpty()) {
                     call.toTag = randomHex(8);
                 }
+                if (call.stunPublicIp == null || call.stunPublicIp.isEmpty()) {
+                    discoverStunForCall(call);
+                }
+                evaluateNatAndAlg(call);
                 call.session.send200OkForInvite(call);
                 call.phase = "active";
                 call.startedAt = System.currentTimeMillis();
@@ -451,7 +544,25 @@ public class ProDialerSipEngine {
         ActiveSipCall call = activeCall;
         if (call == null) return false;
         call.hold = hold;
-        if (mediaEngine != null) mediaEngine.setHold(hold);
+        if (mediaEngine != null) {
+            mediaEngine.setHold(hold);
+        }
+        if ("active".equals(call.phase)) {
+            executor.execute(() -> {
+                try {
+                    call.session.sendReInvite(call, hold ? "sendonly" : "sendrecv", null, false);
+                } catch (Exception e) {
+                    Log.w(TAG, "Hold/Resume re-INVITE failed: " + e.getMessage());
+                }
+                if (!hold) {
+                    applyAudioRoute(appContext, call.bluetooth ? "bluetooth" : (call.speaker ? "speaker" : "earpiece"));
+                    if (mediaEngine != null && mediaEngine.isRunning()) {
+                        mediaEngine.sendNatPunchBurst();
+                    }
+                }
+            });
+        }
+        postCallNotification(call);
         emitCallSnapshot(call, null);
         return true;
     }
@@ -673,13 +784,20 @@ public class ProDialerSipEngine {
     }
 
     private synchronized void startMedia(ActiveSipCall call) {
-        if (call == null || call.remoteRtpIp == null || call.remoteRtpIp.isEmpty() || call.remoteRtpPort <= 0) {
+        if (call == null) return;
+        if (call.codecMismatch) {
+            Log.w(TAG, "startMedia aborted: codec mismatch (" + call.offeredCodecs + ")");
+            emitCallSnapshot(call, call.failureReason);
+            return;
+        }
+        if (call.remoteRtpIp == null || call.remoteRtpIp.isEmpty() || call.remoteRtpPort <= 0) {
             Log.w(TAG, "startMedia skipped: remote RTP missing");
             return;
         }
+        evaluateNatAndAlg(call);
         if (mediaEngine != null && mediaEngine.isRunning()) {
             mediaEngine.updateRemote(call.remoteRtpIp, call.remoteRtpPort, call.payloadType);
-            // Re-punch NAT hole whenever remote SDP updates (e.g. 183 -> 200 OK)
+            // Re-punch NAT hole whenever remote SDP updates (e.g. 183 -> 200 OK or re-INVITE)
             mediaEngine.sendNatPunchBurst();
             if ("active".equals(call.phase)) {
                 applyAudioRoute(appContext, call.bluetooth ? "bluetooth" : (call.speaker ? "speaker" : "earpiece"));
@@ -742,8 +860,122 @@ public class ProDialerSipEngine {
         restoreAudioMode();
     }
 
+    private SipCallSnapshot buildSnapshot(ActiveSipCall call, boolean active, String errorOverride) {
+        RtpMediaEngine eng = this.mediaEngine;
+        long tx = eng != null ? eng.getTxPackets() : call.lastTxPackets;
+        long rx = eng != null ? eng.getRxPackets() : call.lastRxPackets;
+        boolean micReady = eng != null ? eng.isMicReady() : call.lastMicReady;
+        boolean speakerReady = eng != null ? eng.isSpeakerReady() : call.lastSpeakerReady;
+        String codec = (call.payloadType == 8) ? "PCMA" : "PCMU";
+        String audioRoute = call.bluetooth ? "bluetooth" : (call.speaker ? "speaker" : "earpiece");
+        String localIp = (call.stunPublicIp != null && !call.stunPublicIp.isEmpty())
+            ? call.stunPublicIp
+            : call.session.getLocalIp();
+        int localPort = (call.stunPublicPort > 0) ? call.stunPublicPort : call.localRtpPort;
+        String localEp = localIp + ":" + localPort;
+        String remoteEp = (call.remoteRtpIp != null && !call.remoteRtpIp.isEmpty() && call.remoteRtpPort > 0)
+            ? (eng != null ? eng.getRemoteEndpoint() : (call.remoteRtpIp + ":" + call.remoteRtpPort))
+            : "";
+
+        long activeMs = (call.startedAt > 0L) ? Math.max(0L, System.currentTimeMillis() - call.startedAt) : 0L;
+        String audioState;
+        String failure = (errorOverride != null && !errorOverride.isEmpty()) ? errorOverride : call.failureReason;
+
+        if (call.codecMismatch) {
+            audioState = "codec_error";
+            if (failure == null || failure.isEmpty()) {
+                failure = "Codec mismatch: offered [" + call.offeredCodecs + "], need PCMU/PCMA";
+            }
+        } else if (call.hold || "sendonly".equals(call.remoteMediaDirection) || "inactive".equals(call.remoteMediaDirection)) {
+            audioState = "hold";
+        } else if (!"active".equals(call.phase) && active) {
+            audioState = "connecting";
+        } else if (eng == null && active && (call.remoteRtpIp == null || call.remoteRtpIp.isEmpty() || call.remoteRtpPort <= 0)) {
+            audioState = "no_audio";
+            if (failure == null || failure.isEmpty()) failure = "Remote SDP missing RTP address/port";
+        } else if (eng != null && !speakerReady) {
+            audioState = "speaker_error";
+            if (failure == null || failure.isEmpty()) failure = "Audio playback unavailable";
+        } else if (tx > 0 && rx > 0) {
+            audioState = call.muted ? "muted" : "two_way";
+            if (call.algDetected && (failure == null || failure.isEmpty())) {
+                failure = "SIP ALG warning (audio flowing)";
+            }
+        } else if (tx > 0 && rx == 0) {
+            if (activeMs >= 4000L || !active) {
+                audioState = "tx_only";
+                if (failure == null || failure.isEmpty()) {
+                    failure = call.algDetected
+                        ? "No incoming RTP (SIP ALG / NAT detected)"
+                        : "No incoming RTP (NAT / Firewall / UDP port blocked)";
+                }
+            } else {
+                audioState = "connecting";
+            }
+        } else if (rx > 0 && tx == 0) {
+            if (activeMs >= 4000L || !active) {
+                audioState = "rx_only";
+                if (failure == null || failure.isEmpty()) {
+                    failure = !micReady ? "Microphone capture unavailable" : "No outgoing RTP";
+                }
+            } else {
+                audioState = "connecting";
+            }
+        } else {
+            if (activeMs >= 4000L || (!active && call.startedAt > 0L)) {
+                audioState = "no_audio";
+                if (failure == null || failure.isEmpty()) {
+                    if (!micReady) failure = "Microphone unavailable & no incoming RTP";
+                    else if (call.algDetected) failure = "No RTP audio (SIP ALG / NAT mismatch)";
+                    else failure = "No RTP audio (check NAT / Firewall / Codec)";
+                }
+            } else {
+                audioState = "connecting";
+            }
+        }
+
+        // Cache latest stats so cleanupCall keeps accurate ended numbers even after stopMedia()
+        call.lastTxPackets = tx;
+        call.lastRxPackets = rx;
+        call.lastMicReady = micReady;
+        call.lastSpeakerReady = speakerReady;
+
+        return new SipCallSnapshot(
+            active,
+            call.callId,
+            call.session.config.id,
+            call.session.config.shortLabel,
+            active ? call.phase : "ended",
+            call.direction,
+            call.remoteNumber,
+            call.remoteDisplayName,
+            call.ringStartedAt,
+            call.startedAt,
+            active && call.muted,
+            active && call.speaker,
+            active && call.bluetooth,
+            isBluetoothHeadsetAvailable(appContext),
+            active && call.hold,
+            errorOverride,
+            tx,
+            rx,
+            codec,
+            call.natMode,
+            call.algDetected,
+            audioState,
+            failure,
+            audioRoute,
+            localEp,
+            remoteEp,
+            micReady,
+            speakerReady
+        );
+    }
+
     private void cleanupCall(ActiveSipCall call, String error) {
         if (call == null) return;
+        // Capture final RTP telemetry BEFORE shutting down mediaEngine
+        SipCallSnapshot ended = buildSnapshot(call, false, error);
         if (activeCall == call) {
             activeCall = null;
         }
@@ -757,24 +989,6 @@ public class ProDialerSipEngine {
         stopMedia();
         cancelNotification();
         latestSnapshot = null;
-        SipCallSnapshot ended = new SipCallSnapshot(
-            false,
-            call.callId,
-            call.session.config.id,
-            call.session.config.shortLabel,
-            "ended",
-            call.direction,
-            call.remoteNumber,
-            call.remoteDisplayName,
-            call.ringStartedAt,
-            call.startedAt,
-            false,
-            false,
-            false,
-            isBluetoothHeadsetAvailable(appContext),
-            false,
-            error
-        );
         emitToListener(ended);
     }
 
@@ -795,31 +1009,26 @@ public class ProDialerSipEngine {
             false,
             isBluetoothHeadsetAvailable(appContext),
             false,
-            error
+            error,
+            0L,
+            0L,
+            "",
+            "local",
+            false,
+            "no_audio",
+            error,
+            "earpiece",
+            "",
+            "",
+            false,
+            false
         );
         emitToListener(ended);
     }
 
     private void emitCallSnapshot(ActiveSipCall call, String error) {
         if (call == null) return;
-        SipCallSnapshot snap = new SipCallSnapshot(
-            true,
-            call.callId,
-            call.session.config.id,
-            call.session.config.shortLabel,
-            call.phase,
-            call.direction,
-            call.remoteNumber,
-            call.remoteDisplayName,
-            call.ringStartedAt,
-            call.startedAt,
-            call.muted,
-            call.speaker,
-            call.bluetooth,
-            isBluetoothHeadsetAvailable(appContext),
-            call.hold,
-            error
-        );
+        SipCallSnapshot snap = buildSnapshot(call, true, error);
         latestSnapshot = snap;
         emitToListener(snap);
     }
@@ -1051,6 +1260,201 @@ public class ProDialerSipEngine {
         return "127.0.0.1";
     }
 
+    private static boolean isPrivateIpv4(String ip) {
+        if (ip == null || ip.isEmpty()) return true;
+        if (ip.startsWith("10.") || ip.startsWith("192.168.") || ip.startsWith("127.") || ip.startsWith("169.254.") || ip.startsWith("0.")) {
+            return true;
+        }
+        if (ip.startsWith("172.")) {
+            try {
+                int second = Integer.parseInt(ip.split("\\.")[1]);
+                return second >= 16 && second <= 31;
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
+    }
+
+    private static class StunResult {
+        final String publicIp;
+        final int publicPort;
+        final String serverUsed;
+
+        StunResult(String publicIp, int publicPort, String serverUsed) {
+            this.publicIp = publicIp;
+            this.publicPort = publicPort;
+            this.serverUsed = serverUsed;
+        }
+    }
+
+    /**
+     * Pure-Java RFC 5389 STUN Binding client running DIRECTLY on the call's RTP UDP socket
+     * so SDP advertises the exact NAT-mapped public IP:port.
+     */
+    private StunResult discoverStunMappedAddress(DatagramSocket sock, String configuredStun) {
+        if (sock == null || sock.isClosed()) return null;
+        List<String> candidates = new ArrayList<>();
+        if (configuredStun != null && !configuredStun.trim().isEmpty()) {
+            candidates.add(configuredStun.trim());
+        }
+        if (candidates.isEmpty()) {
+            candidates.add("stun.l.google.com:19302");
+        }
+        if (!candidates.get(0).toLowerCase(Locale.US).contains("cloudflare.com")) {
+            candidates.add("stun.cloudflare.com:3478");
+        } else {
+            candidates.add("stun.l.google.com:19302");
+        }
+
+        int prevTimeout = 0;
+        try {
+            prevTimeout = sock.getSoTimeout();
+            sock.setSoTimeout(650);
+        } catch (Exception ignored) {
+        }
+
+        try {
+            for (String raw : candidates) {
+                String cleaned = raw.replaceFirst("(?i)^stuns?:", "").trim();
+                int port = 3478;
+                String host = cleaned;
+                int colon = cleaned.lastIndexOf(':');
+                if (colon > 0 && colon < cleaned.length() - 1) {
+                    host = cleaned.substring(0, colon).trim();
+                    try {
+                        port = Integer.parseInt(cleaned.substring(colon + 1).trim());
+                    } catch (Exception ignored) {
+                        port = 3478;
+                    }
+                } else if (cleaned.toLowerCase(Locale.US).contains("google.com")) {
+                    port = 19302;
+                }
+                if (host.isEmpty()) continue;
+
+                try {
+                    InetAddress stunAddr = InetAddress.getByName(host);
+                    byte[] txId = new byte[12];
+                    random.nextBytes(txId);
+
+                    byte[] req = new byte[20];
+                    // Message Type: Binding Request (0x0001)
+                    req[0] = 0x00;
+                    req[1] = 0x01;
+                    // Message Length: 0
+                    req[2] = 0x00;
+                    req[3] = 0x00;
+                    // Magic Cookie: 0x2112A442
+                    req[4] = 0x21;
+                    req[5] = 0x12;
+                    req[6] = (byte) 0xA4;
+                    req[7] = 0x42;
+                    System.arraycopy(txId, 0, req, 8, 12);
+
+                    sock.send(new DatagramPacket(req, req.length, stunAddr, port));
+
+                    byte[] respBuf = new byte[512];
+                    long deadline = System.currentTimeMillis() + 650L;
+                    while (System.currentTimeMillis() < deadline) {
+                        DatagramPacket resp = new DatagramPacket(respBuf, respBuf.length);
+                        sock.receive(resp);
+                        int len = resp.getLength();
+                        if (len < 20) continue;
+                        // Binding Success Response = 0x0101
+                        if (respBuf[0] != 0x01 || respBuf[1] != 0x01) continue;
+                        if (respBuf[4] != 0x21 || respBuf[5] != 0x12 || respBuf[6] != (byte) 0xA4 || respBuf[7] != 0x42) continue;
+                        boolean txMatch = true;
+                        for (int i = 0; i < 12; i++) {
+                            if (respBuf[8 + i] != txId[i]) {
+                                txMatch = false;
+                                break;
+                            }
+                        }
+                        if (!txMatch) continue;
+
+                        int msgLen = ((respBuf[2] & 0xFF) << 8) | (respBuf[3] & 0xFF);
+                        int end = Math.min(len, 20 + msgLen);
+                        int pos = 20;
+                        String mappedIp = null;
+                        int mappedPort = 0;
+                        while (pos + 4 <= end) {
+                            int attrType = ((respBuf[pos] & 0xFF) << 8) | (respBuf[pos + 1] & 0xFF);
+                            int attrLen = ((respBuf[pos + 2] & 0xFF) << 8) | (respBuf[pos + 3] & 0xFF);
+                            pos += 4;
+                            if (pos + attrLen > end) break;
+                            if (attrType == 0x0020 && attrLen >= 8 && respBuf[pos + 1] == 0x01) {
+                                // XOR-MAPPED-ADDRESS (IPv4)
+                                int rawPort = ((respBuf[pos + 2] & 0xFF) << 8) | (respBuf[pos + 3] & 0xFF);
+                                mappedPort = rawPort ^ 0x2112;
+                                int b0 = (respBuf[pos + 4] & 0xFF) ^ 0x21;
+                                int b1 = (respBuf[pos + 5] & 0xFF) ^ 0x12;
+                                int b2 = (respBuf[pos + 6] & 0xFF) ^ 0xA4;
+                                int b3 = (respBuf[pos + 7] & 0xFF) ^ 0x42;
+                                mappedIp = b0 + "." + b1 + "." + b2 + "." + b3;
+                                break;
+                            } else if (attrType == 0x0001 && attrLen >= 8 && respBuf[pos + 1] == 0x01 && mappedIp == null) {
+                                // MAPPED-ADDRESS fallback
+                                mappedPort = ((respBuf[pos + 2] & 0xFF) << 8) | (respBuf[pos + 3] & 0xFF);
+                                mappedIp = (respBuf[pos + 4] & 0xFF) + "." + (respBuf[pos + 5] & 0xFF)
+                                    + "." + (respBuf[pos + 6] & 0xFF) + "." + (respBuf[pos + 7] & 0xFF);
+                            }
+                            pos += attrLen;
+                            int rem = attrLen % 4;
+                            if (rem != 0) pos += (4 - rem);
+                        }
+                        if (mappedIp != null && mappedPort > 0) {
+                            Log.d(TAG, "STUN OK via " + host + ":" + port + " -> " + mappedIp + ":" + mappedPort);
+                            return new StunResult(mappedIp, mappedPort, host + ":" + port);
+                        }
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "STUN attempt failed (" + host + ":" + port + "): " + e.getMessage());
+                }
+            }
+        } finally {
+            try {
+                sock.setSoTimeout(prevTimeout);
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    private void discoverStunForCall(ActiveSipCall call) {
+        if (call == null || call.rtpSocket == null || call.rtpSocket.isClosed()) return;
+        StunResult res = discoverStunMappedAddress(call.rtpSocket, call.session.config.stunServer);
+        if (res != null) {
+            call.stunPublicIp = res.publicIp;
+            call.stunPublicPort = res.publicPort;
+            call.natMode = "stun";
+        } else if (call.session.publicIp != null && !call.session.publicIp.isEmpty()) {
+            call.natMode = "via_rport";
+        } else {
+            call.natMode = "local";
+        }
+        evaluateNatAndAlg(call);
+    }
+
+    private static void evaluateNatAndAlg(ActiveSipCall call) {
+        if (call == null) return;
+        boolean alg = false;
+        String viaIp = call.session.publicIp;
+        if (call.stunPublicIp != null && !call.stunPublicIp.isEmpty()
+            && viaIp != null && !viaIp.isEmpty()
+            && !isPrivateIpv4(call.stunPublicIp) && !isPrivateIpv4(viaIp)
+            && !call.stunPublicIp.equals(viaIp)) {
+            alg = true;
+            Log.w(TAG, "SIP ALG suspected: STUN IP " + call.stunPublicIp + " != Via received IP " + viaIp);
+        }
+        InetAddress srv = call.session.serverAddr;
+        if (srv != null && !isPrivateIpv4(srv.getHostAddress())
+            && call.remoteRtpIp != null && !call.remoteRtpIp.isEmpty()
+            && isPrivateIpv4(call.remoteRtpIp)) {
+            alg = true;
+            Log.w(TAG, "Private remote RTP IP " + call.remoteRtpIp + " behind public SIP server " + srv.getHostAddress());
+        }
+        call.algDetected = alg;
+    }
+
     // =========================================================================
     // Active SIP Call State
     // =========================================================================
@@ -1065,6 +1469,8 @@ public class ProDialerSipEngine {
         volatile String remoteUri;
         volatile String contactTarget;
         volatile String incomingVia;
+        volatile List<String> incomingViaLines = new ArrayList<>();
+        volatile List<String> recordRoutes = new ArrayList<>();
         volatile String incomingFrom;
         volatile String incomingTo;
         volatile int incomingCSeq = 1;
@@ -1074,9 +1480,20 @@ public class ProDialerSipEngine {
         volatile int remoteRtpPort = 0;
         volatile int payloadType = 0; // 0 = PCMU, 8 = PCMA
         volatile int dtmfPayloadType = 101;
+        volatile String remoteMediaDirection = "sendrecv";
+        volatile String offeredCodecs = "";
+        volatile boolean codecMismatch = false;
         final int localRtpPort;
         volatile DatagramSocket rtpSocket;
+        volatile String stunPublicIp = "";
+        volatile int stunPublicPort = 0;
+        volatile String natMode = "local";
+        volatile boolean algDetected = false;
+        final long sdpSessionId = System.currentTimeMillis() / 1000L;
+        volatile long sdpVersion = 1L;
         volatile boolean inviteAuthRetried = false;
+        volatile boolean reInviteAuthRetried = false;
+        volatile boolean reInviteInFlight = false;
         volatile boolean ackSent = false;
 
         volatile String phase = "connecting";
@@ -1086,6 +1503,11 @@ public class ProDialerSipEngine {
         volatile boolean speaker = false;
         volatile boolean bluetooth = false;
         volatile boolean hold = false;
+        volatile String failureReason = null;
+        volatile long lastTxPackets = 0L;
+        volatile long lastRxPackets = 0L;
+        volatile boolean lastMicReady = true;
+        volatile boolean lastSpeakerReady = true;
 
         ActiveSipCall(
             SipAccountSession session,
@@ -1119,6 +1541,8 @@ public class ProDialerSipEngine {
         volatile SipAccountConfig config;
         private volatile boolean running = false;
         private volatile boolean registered = false;
+        private volatile boolean registerInFlight = false;
+        private volatile int regExpiresSec = 120;
         private volatile long lastRegisterAt = 0L;
         private volatile long registerStartMs = 0L;
         private volatile InetAddress serverAddr = null;
@@ -1248,12 +1672,18 @@ public class ProDialerSipEngine {
 
         void triggerRegister() {
             if (!running) return;
+            long now = System.currentTimeMillis();
+            if (registerInFlight && (now - registerStartMs) < 8000L) {
+                return; // Prevent duplicate concurrent REGISTER bursts
+            }
+            registerInFlight = true;
             executor.execute(() -> {
                 try {
                     regAuthRetried = false;
                     registerStartMs = System.currentTimeMillis();
                     sendRegister(null, false);
                 } catch (Exception e) {
+                    registerInFlight = false;
                     emitRegEvent(new RegistrationEvent(
                         config.id,
                         "failed",
@@ -1284,8 +1714,8 @@ public class ProDialerSipEngine {
             sb.append("To: <").append(aor).append(">\r\n");
             sb.append("Call-ID: ").append(regCallId).append("\r\n");
             sb.append("CSeq: ").append(seq).append(" REGISTER\r\n");
-            sb.append("Contact: ").append(contact).append(";expires=120\r\n");
-            sb.append("Expires: 120\r\n");
+            sb.append("Contact: ").append(contact).append(";expires=").append(regExpiresSec).append("\r\n");
+            sb.append("Expires: ").append(regExpiresSec).append("\r\n");
             sb.append("User-Agent: ProDialer/1.0\r\n");
             sb.append("Allow: INVITE, ACK, CANCEL, BYE, OPTIONS\r\n");
             if (authHeader != null && !authHeader.isEmpty()) {
@@ -1296,42 +1726,99 @@ public class ProDialerSipEngine {
             sendRaw(sb.toString().getBytes(StandardCharsets.UTF_8));
         }
 
-        private String buildLocalSdp(int rtpPort) {
-            String ip = getLocalIp();
-            long sessId = System.currentTimeMillis() / 1000L;
-            return "v=0\r\n"
-                + "o=" + config.username + " " + sessId + " " + sessId + " IN IP4 " + ip + "\r\n"
-                + "s=ProDialer\r\n"
-                + "c=IN IP4 " + ip + "\r\n"
-                + "t=0 0\r\n"
-                + "m=audio " + rtpPort + " RTP/AVP 0 8 101\r\n"
-                + "a=rtpmap:0 PCMU/8000\r\n"
-                + "a=rtpmap:8 PCMA/8000\r\n"
-                + "a=rtpmap:101 telephone-event/8000\r\n"
-                + "a=fmtp:101 0-16\r\n"
-                + "a=ptime:20\r\n"
-                + "a=sendrecv\r\n";
+        private String buildLocalSdp(ActiveSipCall call, boolean isAnswer, String dirAttr) {
+            String ip = (call.stunPublicIp != null && !call.stunPublicIp.isEmpty())
+                ? call.stunPublicIp
+                : getLocalIp();
+            int rtpPort = (call.stunPublicPort > 0) ? call.stunPublicPort : call.localRtpPort;
+            long ver = call.sdpVersion++;
+            String dir = (dirAttr != null && !dirAttr.isEmpty()) ? dirAttr : "sendrecv";
+            StringBuilder sdp = new StringBuilder();
+            sdp.append("v=0\r\n");
+            sdp.append("o=").append(config.username).append(" ").append(call.sdpSessionId).append(" ").append(ver)
+               .append(" IN IP4 ").append(ip).append("\r\n");
+            sdp.append("s=ProDialer\r\n");
+            sdp.append("c=IN IP4 ").append(ip).append("\r\n");
+            sdp.append("t=0 0\r\n");
+            if (isAnswer) {
+                int pt = (call.payloadType == 8) ? 8 : 0;
+                int dtmfPt = call.dtmfPayloadType > 0 ? call.dtmfPayloadType : 101;
+                sdp.append("m=audio ").append(rtpPort).append(" RTP/AVP ").append(pt).append(" ").append(dtmfPt).append("\r\n");
+                if (pt == 8) {
+                    sdp.append("a=rtpmap:8 PCMA/8000\r\n");
+                } else {
+                    sdp.append("a=rtpmap:0 PCMU/8000\r\n");
+                }
+                sdp.append("a=rtpmap:").append(dtmfPt).append(" telephone-event/8000\r\n");
+                sdp.append("a=fmtp:").append(dtmfPt).append(" 0-16\r\n");
+            } else {
+                String order = (call.payloadType == 8) ? "8 0 101" : "0 8 101";
+                sdp.append("m=audio ").append(rtpPort).append(" RTP/AVP ").append(order).append("\r\n");
+                sdp.append("a=rtpmap:0 PCMU/8000\r\n");
+                sdp.append("a=rtpmap:8 PCMA/8000\r\n");
+                sdp.append("a=rtpmap:101 telephone-event/8000\r\n");
+                sdp.append("a=fmtp:101 0-16\r\n");
+            }
+            sdp.append("a=ptime:20\r\n");
+            sdp.append("a=").append(dir).append("\r\n");
+            return sdp.toString();
         }
 
-        void sendInvite(ActiveSipCall call, String authHeader, boolean proxyAuth) throws IOException {
+        private void appendRouteHeaders(StringBuilder sb, ActiveSipCall call) {
+            if (call == null || call.recordRoutes == null || call.recordRoutes.isEmpty()) return;
+            for (String rr : call.recordRoutes) {
+                if (rr != null && !rr.trim().isEmpty()) {
+                    sb.append("Route: ").append(rr.trim()).append("\r\n");
+                }
+            }
+        }
+
+        private void appendViaHeaders(StringBuilder sb, ActiveSipCall call) {
+            if (call != null && call.incomingViaLines != null && !call.incomingViaLines.isEmpty()) {
+                for (String v : call.incomingViaLines) {
+                    sb.append("Via: ").append(v).append("\r\n");
+                }
+            } else if (call != null && call.incomingVia != null) {
+                sb.append("Via: ").append(call.incomingVia).append("\r\n");
+            }
+        }
+
+        void sendInvite(ActiveSipCall call, String authHeader, boolean proxyAuth, String dirAttr, boolean inDialog) throws IOException {
             int seq = ++cseq;
             call.inviteCSeq = seq;
             call.inviteBranch = "z9hG4bK" + randomHex(8);
+            call.reInviteInFlight = inDialog;
             String transport = "TCP".equals(config.transport) ? "TCP" : "UDP";
-            String fromAor = "sip:" + config.username + "@" + config.domain;
+            String fromHeader;
+            String toHeader;
+            String reqUri;
+            if (inDialog && "incoming".equals(call.direction)) {
+                reqUri = call.contactTarget != null && !call.contactTarget.isEmpty() ? call.contactTarget : call.remoteUri;
+                fromHeader = addTagIfMissing(call.incomingTo, call.toTag);
+                toHeader = call.incomingFrom;
+            } else {
+                String fromAor = "sip:" + config.username + "@" + config.domain;
+                reqUri = inDialog && call.contactTarget != null && !call.contactTarget.isEmpty() ? call.contactTarget : call.remoteUri;
+                fromHeader = "\"" + config.username + "\" <" + fromAor + ">;tag=" + call.fromTag;
+                toHeader = "<" + call.remoteUri + ">"
+                    + (inDialog && call.toTag != null && !call.toTag.isEmpty() ? ";tag=" + call.toTag : "");
+            }
             String contact = "<sip:" + config.username + "@" + getLocalIp() + ":" + getContactPort()
                 + ";transport=" + transport.toLowerCase(Locale.US) + ">";
-            String sdp = buildLocalSdp(call.localRtpPort);
+            String sdp = buildLocalSdp(call, false, dirAttr != null ? dirAttr : "sendrecv");
             byte[] sdpBytes = sdp.getBytes(StandardCharsets.UTF_8);
 
             StringBuilder sb = new StringBuilder();
-            sb.append("INVITE ").append(call.remoteUri).append(" SIP/2.0\r\n");
+            sb.append("INVITE ").append(reqUri).append(" SIP/2.0\r\n");
             sb.append("Via: SIP/2.0/").append(transport).append(" ")
               .append(getLocalIp()).append(":").append(getContactPort())
               .append(";rport;branch=").append(call.inviteBranch).append("\r\n");
+            if (inDialog) {
+                appendRouteHeaders(sb, call);
+            }
             sb.append("Max-Forwards: 70\r\n");
-            sb.append("From: \"").append(config.username).append("\" <").append(fromAor).append(">;tag=").append(call.fromTag).append("\r\n");
-            sb.append("To: <").append(call.remoteUri).append(">\r\n");
+            sb.append("From: ").append(fromHeader).append("\r\n");
+            sb.append("To: ").append(toHeader).append("\r\n");
             sb.append("Call-ID: ").append(call.callId).append("\r\n");
             sb.append("CSeq: ").append(seq).append(" INVITE\r\n");
             sb.append("Contact: ").append(contact).append("\r\n");
@@ -1347,12 +1834,27 @@ public class ProDialerSipEngine {
             sendRaw(sb.toString().getBytes(StandardCharsets.UTF_8));
         }
 
+        void sendReInvite(ActiveSipCall call, String dirAttr, String authHeader, boolean proxyAuth) throws IOException {
+            if (call == null) return;
+            if (authHeader == null) call.reInviteAuthRetried = false;
+            sendInvite(call, authHeader, proxyAuth, dirAttr, true);
+        }
+
         private void sendAck(ActiveSipCall call, int ackCSeq, String ackBranch, boolean is2xx) throws IOException {
             String transport = "TCP".equals(config.transport) ? "TCP" : "UDP";
-            String fromAor = "sip:" + config.username + "@" + config.domain;
-            String reqUri = is2xx && call.contactTarget != null ? call.contactTarget : call.remoteUri;
-            String toHeader = "<" + call.remoteUri + ">"
-                + (call.toTag != null && !call.toTag.isEmpty() ? ";tag=" + call.toTag : "");
+            String reqUri = is2xx && call.contactTarget != null && !call.contactTarget.isEmpty()
+                ? call.contactTarget : call.remoteUri;
+            String fromHeader;
+            String toHeader;
+            if (is2xx && "incoming".equals(call.direction)) {
+                fromHeader = addTagIfMissing(call.incomingTo, call.toTag);
+                toHeader = call.incomingFrom;
+            } else {
+                String fromAor = "sip:" + config.username + "@" + config.domain;
+                fromHeader = "\"" + config.username + "\" <" + fromAor + ">;tag=" + call.fromTag;
+                toHeader = "<" + call.remoteUri + ">"
+                    + (call.toTag != null && !call.toTag.isEmpty() ? ";tag=" + call.toTag : "");
+            }
             String branch = is2xx ? ("z9hG4bK" + randomHex(8)) : ackBranch;
 
             StringBuilder sb = new StringBuilder();
@@ -1360,8 +1862,11 @@ public class ProDialerSipEngine {
             sb.append("Via: SIP/2.0/").append(transport).append(" ")
               .append(getLocalIp()).append(":").append(getContactPort())
               .append(";rport;branch=").append(branch).append("\r\n");
+            if (is2xx) {
+                appendRouteHeaders(sb, call);
+            }
             sb.append("Max-Forwards: 70\r\n");
-            sb.append("From: \"").append(config.username).append("\" <").append(fromAor).append(">;tag=").append(call.fromTag).append("\r\n");
+            sb.append("From: ").append(fromHeader).append("\r\n");
             sb.append("To: ").append(toHeader).append("\r\n");
             sb.append("Call-ID: ").append(call.callId).append("\r\n");
             sb.append("CSeq: ").append(ackCSeq).append(" ACK\r\n");
@@ -1392,7 +1897,7 @@ public class ProDialerSipEngine {
             String transport = "TCP".equals(config.transport) ? "TCP" : "UDP";
             int seq = ++cseq;
             String branch = "z9hG4bK" + randomHex(8);
-            String reqUri = call.contactTarget != null ? call.contactTarget : call.remoteUri;
+            String reqUri = call.contactTarget != null && !call.contactTarget.isEmpty() ? call.contactTarget : call.remoteUri;
             String fromHeader;
             String toHeader;
             if ("incoming".equals(call.direction)) {
@@ -1410,6 +1915,7 @@ public class ProDialerSipEngine {
             sb.append("Via: SIP/2.0/").append(transport).append(" ")
               .append(getLocalIp()).append(":").append(getContactPort())
               .append(";rport;branch=").append(branch).append("\r\n");
+            appendRouteHeaders(sb, call);
             sb.append("Max-Forwards: 70\r\n");
             sb.append("From: ").append(fromHeader).append("\r\n");
             sb.append("To: ").append(toHeader).append("\r\n");
@@ -1421,15 +1927,24 @@ public class ProDialerSipEngine {
         }
 
         void send200OkForInvite(ActiveSipCall call) throws IOException {
+            send200OkForInvite(call, call.hold ? "sendonly" : "sendrecv");
+        }
+
+        void send200OkForInvite(ActiveSipCall call, String dirAttr) throws IOException {
             String transport = "TCP".equals(config.transport) ? "TCP" : "UDP";
             String contact = "<sip:" + config.username + "@" + getLocalIp() + ":" + getContactPort()
                 + ";transport=" + transport.toLowerCase(Locale.US) + ">";
-            String sdp = buildLocalSdp(call.localRtpPort);
+            String sdp = buildLocalSdp(call, true, dirAttr);
             byte[] sdpBytes = sdp.getBytes(StandardCharsets.UTF_8);
 
             StringBuilder sb = new StringBuilder();
             sb.append("SIP/2.0 200 OK\r\n");
-            if (call.incomingVia != null) sb.append("Via: ").append(call.incomingVia).append("\r\n");
+            appendViaHeaders(sb, call);
+            if ("incoming".equals(call.direction)) {
+                for (String rr : call.recordRoutes) {
+                    sb.append("Record-Route: ").append(rr).append("\r\n");
+                }
+            }
             if (call.incomingFrom != null) sb.append("From: ").append(call.incomingFrom).append("\r\n");
             sb.append("To: ").append(addTagIfMissing(call.incomingTo, call.toTag)).append("\r\n");
             sb.append("Call-ID: ").append(call.callId).append("\r\n");
@@ -1444,7 +1959,7 @@ public class ProDialerSipEngine {
         void sendSimpleResponseForInvite(ActiveSipCall call, int code, String reason) throws IOException {
             StringBuilder sb = new StringBuilder();
             sb.append("SIP/2.0 ").append(code).append(" ").append(reason).append("\r\n");
-            if (call.incomingVia != null) sb.append("Via: ").append(call.incomingVia).append("\r\n");
+            appendViaHeaders(sb, call);
             if (call.incomingFrom != null) sb.append("From: ").append(call.incomingFrom).append("\r\n");
             sb.append("To: ").append(addTagIfMissing(call.incomingTo, call.toTag)).append("\r\n");
             sb.append("Call-ID: ").append(call.callId).append("\r\n");
@@ -1453,15 +1968,19 @@ public class ProDialerSipEngine {
             sendRaw(sb.toString().getBytes(StandardCharsets.UTF_8));
         }
 
-        private void sendSimpleResponse(Map<String, String> headers, String method, int code, String reason) throws IOException {
+        private void sendSimpleResponse(Map<String, String> headers, List<String> viaLines, String method, int code, String reason) throws IOException {
             StringBuilder sb = new StringBuilder();
             sb.append("SIP/2.0 ").append(code).append(" ").append(reason).append("\r\n");
-            String via = headers.get("via");
+            if (viaLines != null && !viaLines.isEmpty()) {
+                for (String v : viaLines) sb.append("Via: ").append(v).append("\r\n");
+            } else {
+                String via = headers.get("via");
+                if (via != null) sb.append("Via: ").append(via).append("\r\n");
+            }
             String from = headers.get("from");
             String to = headers.get("to");
             String cid = headers.get("call-id");
             String cs = headers.get("cseq");
-            if (via != null) sb.append("Via: ").append(via).append("\r\n");
             if (from != null) sb.append("From: ").append(from).append("\r\n");
             if (to != null) sb.append("To: ").append(to).append("\r\n");
             if (cid != null) sb.append("Call-ID: ").append(cid).append("\r\n");
@@ -1487,34 +2006,53 @@ public class ProDialerSipEngine {
         }
 
         private void readTcpLoop() {
-            try {
-                InputStream in = tcpSocket.getInputStream();
-                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-                byte[] chunk = new byte[4096];
-                while (running) {
-                    int n = in.read(chunk);
-                    if (n < 0) break;
-                    buffer.write(chunk, 0, n);
-                    while (true) {
-                        String all = buffer.toString("UTF-8");
-                        int headerEnd = all.indexOf("\r\n\r\n");
-                        if (headerEnd < 0) break;
-                        String headerPart = all.substring(0, headerEnd);
-                        int contentLen = parseContentLength(headerPart);
-                        int totalHeaderBytes = headerPart.getBytes(StandardCharsets.UTF_8).length + 4;
-                        byte[] allBytes = buffer.toByteArray();
-                        if (allBytes.length < totalHeaderBytes + contentLen) break;
-                        String fullMsg = new String(allBytes, 0, totalHeaderBytes + contentLen, StandardCharsets.UTF_8);
-                        buffer.reset();
-                        if (allBytes.length > totalHeaderBytes + contentLen) {
-                            buffer.write(allBytes, totalHeaderBytes + contentLen, allBytes.length - (totalHeaderBytes + contentLen));
-                        }
-                        if (!fullMsg.trim().isEmpty()) {
-                            handleSipMessage(fullMsg);
+            while (running) {
+                try {
+                    ensureReady();
+                    InputStream in = tcpSocket.getInputStream();
+                    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                    byte[] chunk = new byte[4096];
+                    while (running) {
+                        int n = in.read(chunk);
+                        if (n < 0) break;
+                        buffer.write(chunk, 0, n);
+                        while (true) {
+                            String all = buffer.toString("UTF-8");
+                            int headerEnd = all.indexOf("\r\n\r\n");
+                            if (headerEnd < 0) break;
+                            String headerPart = all.substring(0, headerEnd);
+                            int contentLen = parseContentLength(headerPart);
+                            int totalHeaderBytes = headerPart.getBytes(StandardCharsets.UTF_8).length + 4;
+                            byte[] allBytes = buffer.toByteArray();
+                            if (allBytes.length < totalHeaderBytes + contentLen) break;
+                            String fullMsg = new String(allBytes, 0, totalHeaderBytes + contentLen, StandardCharsets.UTF_8);
+                            buffer.reset();
+                            if (allBytes.length > totalHeaderBytes + contentLen) {
+                                buffer.write(allBytes, totalHeaderBytes + contentLen, allBytes.length - (totalHeaderBytes + contentLen));
+                            }
+                            if (!fullMsg.trim().isEmpty()) {
+                                handleSipMessage(fullMsg);
+                            }
                         }
                     }
+                } catch (Exception e) {
+                    if (!running) break;
+                    Log.w(TAG, "TCP read error, reconnecting: " + e.getMessage());
                 }
-            } catch (Exception ignored) {
+                if (!running) break;
+                registered = false;
+                try {
+                    if (tcpSocket != null) tcpSocket.close();
+                } catch (Exception ignored) {
+                }
+                tcpSocket = null;
+                tcpOut = null;
+                try {
+                    Thread.sleep(3000L);
+                } catch (InterruptedException ignored) {
+                    break;
+                }
+                if (running) triggerRegister();
             }
         }
 
@@ -1527,6 +2065,8 @@ public class ProDialerSipEngine {
             String startLine = lines[0].trim();
 
             Map<String, String> headers = new HashMap<>();
+            List<String> viaLines = new ArrayList<>();
+            List<String> recordRoutes = new ArrayList<>();
             for (int i = 1; i < lines.length; i++) {
                 int colon = lines[i].indexOf(':');
                 if (colon <= 0) continue;
@@ -1540,6 +2080,8 @@ public class ProDialerSipEngine {
                 else if ("m".equals(k)) k = "contact";
                 else if ("l".equals(k)) k = "content-length";
                 else if ("c".equals(k)) k = "content-type";
+                if ("via".equals(k)) viaLines.add(v);
+                if ("record-route".equals(k)) recordRoutes.add(v);
                 if (!headers.containsKey(k)) {
                     headers.put(k, v);
                 }
@@ -1549,9 +2091,9 @@ public class ProDialerSipEngine {
             learnPublicAddressFromVia(headers.get("via"));
 
             if (startLine.startsWith("SIP/2.0 ")) {
-                handleResponse(startLine, headers, body);
+                handleResponse(startLine, headers, recordRoutes, body);
             } else {
-                handleRequest(startLine, headers, body);
+                handleRequest(startLine, headers, viaLines, recordRoutes, body);
             }
         }
 
@@ -1568,7 +2110,7 @@ public class ProDialerSipEngine {
             }
         }
 
-        private void handleResponse(String statusLine, Map<String, String> headers, String body) {
+        private void handleResponse(String statusLine, Map<String, String> headers, List<String> recordRoutes, String body) {
             String[] parts = statusLine.split("\\s+", 3);
             if (parts.length < 2) return;
             int code;
@@ -1599,34 +2141,49 @@ public class ProDialerSipEngine {
                 if (call == null || !call.callId.equals(callId)) return;
 
                 String toTag = extractTag(headers.get("to"));
-                if (toTag != null && !toTag.isEmpty()) call.toTag = toTag;
+                if (toTag != null && !toTag.isEmpty() && !call.reInviteInFlight) call.toTag = toTag;
                 String contactUri = extractUriFromHeader(headers.get("contact"));
                 if (contactUri != null && !contactUri.isEmpty()) call.contactTarget = contactUri;
+                // RFC 3261 §12.2.1.1: UAC reverses Record-Route set for Route headers
+                if (recordRoutes != null && !recordRoutes.isEmpty() && !call.reInviteInFlight) {
+                    List<String> rev = new ArrayList<>(recordRoutes);
+                    Collections.reverse(rev);
+                    call.recordRoutes = rev;
+                }
 
                 if (code == 100 || code == 180 || code == 183) {
-                    call.phase = "connecting";
+                    if (!call.reInviteInFlight) {
+                        call.phase = "connecting";
+                    }
                     if (code == 183 && body != null && !body.trim().isEmpty()) {
                         applyRemoteSdp(call, body);
                         executor.execute(() -> startMedia(call));
                     }
                     postCallNotification(call);
                     emitCallSnapshot(call, null);
-                } else if ((code == 401 || code == 407) && !call.inviteAuthRetried) {
-                    call.inviteAuthRetried = true;
+                } else if ((code == 401 || code == 407) && (!call.reInviteInFlight ? !call.inviteAuthRetried : !call.reInviteAuthRetried)) {
+                    boolean wasReInvite = call.reInviteInFlight;
+                    if (wasReInvite) call.reInviteAuthRetried = true;
+                    else call.inviteAuthRetried = true;
                     try {
                         sendAck(call, respCSeq, call.inviteBranch, false);
                         boolean isProxy = (code == 407);
                         String challenge = headers.get(isProxy ? "proxy-authenticate" : "www-authenticate");
-                        String authHdr = buildDigestAuthHeader(challenge, "INVITE", call.remoteUri);
+                        String authHdr = buildDigestAuthHeader(challenge, "INVITE", wasReInvite ? call.contactTarget : call.remoteUri);
                         if (authHdr != null) {
-                            sendInvite(call, authHdr, isProxy);
-                        } else {
+                            sendInvite(call, authHdr, isProxy, wasReInvite ? (call.hold ? "sendonly" : "sendrecv") : "sendrecv", wasReInvite);
+                        } else if (!wasReInvite) {
                             cleanupCall(call, "SIP authentication failed (" + code + ")");
+                        } else {
+                            call.reInviteInFlight = false;
                         }
                     } catch (Exception e) {
-                        cleanupCall(call, "INVITE auth failed: " + e.getMessage());
+                        if (!wasReInvite) cleanupCall(call, "INVITE auth failed: " + e.getMessage());
+                        else call.reInviteInFlight = false;
                     }
                 } else if (code >= 200 && code < 300) {
+                    boolean wasReInvite = call.reInviteInFlight;
+                    call.reInviteInFlight = false;
                     try {
                         if (body != null && !body.trim().isEmpty()) {
                             applyRemoteSdp(call, body);
@@ -1639,24 +2196,58 @@ public class ProDialerSipEngine {
                         postCallNotification(call);
                         emitCallSnapshot(call, null);
                     } catch (Exception e) {
-                        cleanupCall(call, "Audio setup error: " + e.getMessage());
+                        if (!wasReInvite) cleanupCall(call, "Audio setup error: " + e.getMessage());
                     }
                 } else if (code >= 300) {
+                    boolean wasReInvite = call.reInviteInFlight;
+                    call.reInviteInFlight = false;
                     try {
                         sendAck(call, respCSeq, call.inviteBranch, false);
                     } catch (Exception ignored) {
                     }
-                    cleanupCall(call, "SIP " + code + (reason.isEmpty() ? "" : " " + reason));
+                    if (!wasReInvite) {
+                        cleanupCall(call, "SIP " + code + (reason.isEmpty() ? "" : " " + reason));
+                    } else {
+                        Log.w(TAG, "re-INVITE rejected: " + code + " " + reason);
+                    }
                 }
             }
         }
 
         private void handleRegisterResponse(int code, String reason, Map<String, String> headers) {
+            registerInFlight = false;
             int latency = registerStartMs > 0 ? (int) Math.max(1, System.currentTimeMillis() - registerStartMs) : 0;
             if (code >= 200 && code < 300) {
                 registered = true;
                 lastRegisterAt = System.currentTimeMillis();
+                String expHdr = headers.get("expires");
+                if (expHdr != null) {
+                    try {
+                        int granted = Integer.parseInt(expHdr.trim());
+                        if (granted >= 60 && granted <= 3600) regExpiresSec = granted;
+                    } catch (Exception ignored) {
+                    }
+                }
                 emitRegEvent(new RegistrationEvent(config.id, "registered", latency, code, null));
+            } else if (code == 423) {
+                // Interval Too Brief: adjust Expires to Min-Expires and retry cleanly
+                int minExp = 300;
+                String minHdr = headers.get("min-expires");
+                if (minHdr != null) {
+                    try {
+                        minExp = Math.max(60, Math.min(3600, Integer.parseInt(minHdr.trim())));
+                    } catch (Exception ignored) {
+                    }
+                }
+                regExpiresSec = minExp;
+                try {
+                    registerInFlight = true;
+                    sendRegister(null, false);
+                    return;
+                } catch (Exception ignored) {
+                    registerInFlight = false;
+                }
+                emitRegEvent(new RegistrationEvent(config.id, "failed", latency, code, "Interval too brief (" + minExp + "s)"));
             } else if ((code == 401 || code == 407) && !regAuthRetried) {
                 regAuthRetried = true;
                 boolean isProxy = (code == 407);
@@ -1664,9 +2255,11 @@ public class ProDialerSipEngine {
                 String authHdr = buildDigestAuthHeader(challenge, "REGISTER", "sip:" + config.domain);
                 if (authHdr != null) {
                     try {
+                        registerInFlight = true;
                         sendRegister(authHdr, isProxy);
                         return;
                     } catch (Exception ignored) {
+                        registerInFlight = false;
                     }
                 }
                 registered = false;
@@ -1680,7 +2273,7 @@ public class ProDialerSipEngine {
             }
         }
 
-        private void handleRequest(String requestLine, Map<String, String> headers, String body) {
+        private void handleRequest(String requestLine, Map<String, String> headers, List<String> viaLines, List<String> recordRoutes, String body) {
             String[] parts = requestLine.split("\\s+");
             if (parts.length < 2) return;
             String method = parts[0].toUpperCase(Locale.US);
@@ -1688,13 +2281,43 @@ public class ProDialerSipEngine {
 
             try {
                 if ("OPTIONS".equals(method)) {
-                    sendSimpleResponse(headers, method, 200, "OK");
+                    sendSimpleResponse(headers, viaLines, method, 200, "OK");
                 } else if ("INVITE".equals(method)) {
-                    if ("outgoing_only".equals(config.callMode) || activeCall != null) {
-                        sendSimpleResponse(headers, method, 486, "Busy Here");
+                    ActiveSipCall existing = activeCall;
+                    // In-dialog re-INVITE (Hold/Resume, codec renegotiation, session refresh)
+                    if (existing != null && callId != null && existing.callId.equals(callId)) {
+                        int invCSeq = existing.incomingCSeq;
+                        try {
+                            String cs = headers.get("cseq");
+                            if (cs != null) invCSeq = Integer.parseInt(cs.split("\\s+")[0]);
+                        } catch (Exception ignored) {
+                        }
+                        existing.incomingVia = headers.get("via");
+                        existing.incomingViaLines = new ArrayList<>(viaLines);
+                        existing.incomingFrom = headers.get("from");
+                        existing.incomingTo = headers.get("to");
+                        existing.incomingCSeq = invCSeq;
+                        String newContact = extractUriFromHeader(headers.get("contact"));
+                        if (newContact != null && !newContact.isEmpty()) existing.contactTarget = newContact;
+                        if (body != null && !body.trim().isEmpty()) {
+                            applyRemoteSdp(existing, body);
+                        }
+                        String answerDir = "sendonly".equals(existing.remoteMediaDirection)
+                            ? "recvonly"
+                            : ("recvonly".equals(existing.remoteMediaDirection)
+                                ? "sendonly"
+                                : ("inactive".equals(existing.remoteMediaDirection) ? "inactive" : (existing.hold ? "sendonly" : "sendrecv")));
+                        send200OkForInvite(existing, answerDir);
+                        executor.execute(() -> startMedia(existing));
+                        emitCallSnapshot(existing, null);
                         return;
                     }
-                    sendSimpleResponse(headers, method, 100, "Trying");
+
+                    if ("outgoing_only".equals(config.callMode) || existing != null) {
+                        sendSimpleResponse(headers, viaLines, method, 486, "Busy Here");
+                        return;
+                    }
+                    sendSimpleResponse(headers, viaLines, method, 100, "Trying");
                     String fromHdr = headers.get("from");
                     String callerNum = extractUserFromHeader(fromHdr);
                     String callerName = extractDisplayNameFromHeader(fromHdr);
@@ -1718,6 +2341,10 @@ public class ProDialerSipEngine {
                         rtpSock
                     );
                     call.incomingVia = headers.get("via");
+                    call.incomingViaLines = new ArrayList<>(viaLines);
+                    if (recordRoutes != null && !recordRoutes.isEmpty()) {
+                        call.recordRoutes = new ArrayList<>(recordRoutes);
+                    }
                     call.incomingFrom = fromHdr;
                     call.incomingTo = headers.get("to");
                     call.incomingCSeq = invCSeq;
@@ -1727,18 +2354,21 @@ public class ProDialerSipEngine {
                     applyRemoteSdp(call, body);
                     activeCall = call;
 
+                    // Pre-discover STUN on background thread so answering 200 OK is instant
+                    executor.execute(() -> discoverStunForCall(call));
+
                     sendSimpleResponseForInvite(call, 180, "Ringing");
                     postCallNotification(call);
                     emitCallSnapshot(call, null);
                     tryBringActivityToFront();
                 } else if ("BYE".equals(method)) {
-                    sendSimpleResponse(headers, method, 200, "OK");
+                    sendSimpleResponse(headers, viaLines, method, 200, "OK");
                     ActiveSipCall call = activeCall;
                     if (call != null && call.callId.equals(callId)) {
                         cleanupCall(call, null);
                     }
                 } else if ("CANCEL".equals(method)) {
-                    sendSimpleResponse(headers, method, 200, "OK");
+                    sendSimpleResponse(headers, viaLines, method, 200, "OK");
                     ActiveSipCall call = activeCall;
                     if (call != null && call.callId.equals(callId)) {
                         try {
@@ -1804,26 +2434,29 @@ public class ProDialerSipEngine {
         int port = 0;
         int chosenPt = -1;
         int dtmfPt = 101;
+        String sessionDir = "sendrecv";
+        String mediaDir = null;
+        List<String> offeredPts = new ArrayList<>();
+        Map<String, String> rtpmapNames = new HashMap<>();
+
         String[] lines = sdp.split("\r?\n");
         for (String raw : lines) {
             String line = raw.trim();
             if (line.startsWith("m=")) {
                 inAudioSection = line.startsWith("m=audio ");
                 if (inAudioSection) {
+                    offeredPts.clear();
                     String[] tok = line.split("\\s+");
                     if (tok.length >= 4) {
                         try {
                             port = Integer.parseInt(tok[1]);
                         } catch (Exception ignored) {
                         }
-                        // Respect server's codec preference order (PCMU=0 or PCMA=8)
                         for (int i = 3; i < tok.length; i++) {
-                            if ("0".equals(tok[i])) {
-                                chosenPt = 0;
-                                break;
-                            } else if ("8".equals(tok[i])) {
-                                chosenPt = 8;
-                                break;
+                            offeredPts.add(tok[i]);
+                            if (chosenPt < 0) {
+                                if ("0".equals(tok[i])) chosenPt = 0;
+                                else if ("8".equals(tok[i])) chosenPt = 8;
                             }
                         }
                     }
@@ -1836,18 +2469,61 @@ public class ProDialerSipEngine {
                     if (inAudioSection) mediaIp = candidate;
                     else sessionIp = candidate;
                 }
-            } else if (inAudioSection && line.startsWith("a=rtpmap:") && line.toLowerCase(Locale.US).contains("telephone-event")) {
+            } else if (line.equals("a=sendonly") || line.equals("a=recvonly") || line.equals("a=inactive") || line.equals("a=sendrecv")) {
+                String d = line.substring(2);
+                if (inAudioSection) mediaDir = d;
+                else sessionDir = d;
+            } else if (inAudioSection && line.startsWith("a=rtpmap:")) {
                 try {
-                    String after = line.substring(9);
-                    dtmfPt = Integer.parseInt(after.split("\\s+")[0]);
+                    String after = line.substring(9).trim();
+                    String[] p = after.split("\\s+", 2);
+                    if (p.length >= 2) {
+                        String ptStr = p[0].trim();
+                        String enc = p[1].trim();
+                        int slash = enc.indexOf('/');
+                        String codecName = slash > 0 ? enc.substring(0, slash).trim() : enc;
+                        rtpmapNames.put(ptStr, codecName);
+                        if (codecName.equalsIgnoreCase("telephone-event")) {
+                            dtmfPt = Integer.parseInt(ptStr);
+                        }
+                    }
                 } catch (Exception ignored) {
                 }
             }
         }
+
+        // Build readable codec list for diagnostics
+        StringBuilder codecList = new StringBuilder();
+        for (String ptStr : offeredPts) {
+            if (codecList.length() > 0) codecList.append(", ");
+            String nm = rtpmapNames.get(ptStr);
+            if (nm != null) codecList.append(nm);
+            else if ("0".equals(ptStr)) codecList.append("PCMU");
+            else if ("8".equals(ptStr)) codecList.append("PCMA");
+            else if ("18".equals(ptStr)) codecList.append("G729");
+            else if ("4".equals(ptStr)) codecList.append("G723");
+            else if ("3".equals(ptStr)) codecList.append("GSM");
+            else codecList.append("PT").append(ptStr);
+        }
+        if (codecList.length() > 0) {
+            call.offeredCodecs = codecList.toString();
+        }
+
         String finalIp = mediaIp != null ? mediaIp : sessionIp;
         if (finalIp != null && !finalIp.isEmpty()) call.remoteRtpIp = finalIp;
         if (port > 0) call.remoteRtpPort = port;
-        if (chosenPt == 0 || chosenPt == 8) call.payloadType = chosenPt;
+        call.remoteMediaDirection = mediaDir != null ? mediaDir : sessionDir;
+
+        if (!offeredPts.isEmpty() && port > 0) {
+            if (chosenPt == 0 || chosenPt == 8) {
+                call.payloadType = chosenPt;
+                call.codecMismatch = false;
+            } else {
+                call.codecMismatch = true;
+                call.failureReason = "Codec mismatch: offered [" + call.offeredCodecs + "], need PCMU/PCMA";
+                Log.e(TAG, call.failureReason);
+            }
+        }
         call.dtmfPayloadType = dtmfPt;
     }
 
@@ -1932,6 +2608,10 @@ public class ProDialerSipEngine {
         private Thread recvThread = null;
         private final Object txLock = new Object();
         private volatile boolean learnedSymmetric = false;
+        private final AtomicLong txPacketCount = new AtomicLong(0L);
+        private final AtomicLong rxPacketCount = new AtomicLong(0L);
+        private volatile boolean micReady = true;
+        private volatile boolean speakerReady = true;
         private int seq = new SecureRandom().nextInt(32000);
         private long timestamp = 0L;
         private final int ssrc = new SecureRandom().nextInt();
@@ -1954,6 +2634,29 @@ public class ProDialerSipEngine {
 
         boolean isRunning() {
             return running;
+        }
+
+        long getTxPackets() {
+            return txPacketCount.get();
+        }
+
+        long getRxPackets() {
+            return rxPacketCount.get();
+        }
+
+        boolean isMicReady() {
+            return micReady;
+        }
+
+        boolean isSpeakerReady() {
+            return speakerReady;
+        }
+
+        String getRemoteEndpoint() {
+            InetAddress a = remoteAddr;
+            int p = remotePort;
+            if (a == null || p <= 0) return "";
+            return a.getHostAddress() + ":" + p;
         }
 
         void setMuted(boolean muted) {
@@ -2143,6 +2846,8 @@ public class ProDialerSipEngine {
             // Initialize playback & capture INDEPENDENTLY so incoming voice ALWAYS plays even if mic fails!
             player = initPlayer();
             recorder = initRecorder();
+            speakerReady = (player != null);
+            micReady = (recorder != null);
 
             if (player == null) {
                 Log.e(TAG, "Failed to initialize AudioTrack on all rates");
@@ -2210,6 +2915,7 @@ public class ProDialerSipEngine {
                             timestamp += FRAME_SAMPLES;
                             socket.send(new DatagramPacket(rtp, rtp.length, dst, dstPort));
                         }
+                        txPacketCount.incrementAndGet();
                     }
 
                     if (!gotMic) {
@@ -2275,6 +2981,7 @@ public class ProDialerSipEngine {
                     }
 
                     rxPackets++;
+                    rxPacketCount.incrementAndGet();
                     if (rxPackets == 1) {
                         Log.d(TAG, "First RTP audio packet received (" + (payloadEnd - headerLen) + " bytes, pt=" + pt + ")");
                     }

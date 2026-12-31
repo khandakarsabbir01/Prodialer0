@@ -130,6 +130,46 @@ export function ActiveCallOverlay({
             Recording active
           </div>
         )}
+
+        {call.accountKind === 'sip' && call.isNativeCall && call.phase === 'active' && (() => {
+          const stateMap: Record<string, string> = {
+            two_way: 'Two-Way',
+            tx_only: 'TX Only',
+            rx_only: 'RX Only',
+            no_audio: 'No Audio',
+            hold: 'Hold',
+            muted: 'Muted',
+            codec_error: 'Codec Error',
+            mic_error: 'Mic Error',
+            speaker_error: 'Speaker Error',
+            connecting: 'Negotiating',
+          };
+          const label = stateMap[call.audioState ?? 'connecting'] ?? 'Audio';
+          const warn =
+            call.audioState === 'tx_only' ||
+            call.audioState === 'rx_only' ||
+            call.audioState === 'no_audio' ||
+            call.audioState === 'codec_error' ||
+            call.audioState === 'speaker_error' ||
+            call.algDetected;
+          return (
+            <div className="mt-2.5 flex flex-col items-center gap-0.5 text-[11px] font-mono tabular-nums">
+              <div className={warn ? 'text-amber-400' : 'text-emerald-400'}>
+                {call.audioCodec || 'G.711'} · {label}
+                {typeof call.rtpTxPackets === 'number' || typeof call.rtpRxPackets === 'number'
+                  ? ` · TX ${call.rtpTxPackets ?? 0} / RX ${call.rtpRxPackets ?? 0}`
+                  : ''}
+                {call.natMode ? ` · ${call.natMode.toUpperCase()}` : ''}
+                {call.algDetected ? ' · SIP ALG' : ''}
+              </div>
+              {call.audioFailureReason && (
+                <div className="text-[10px] font-sans text-amber-300/90 max-w-[300px] leading-snug">
+                  {call.audioFailureReason}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Middle Controls or DTMF */}

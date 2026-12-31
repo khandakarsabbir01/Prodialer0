@@ -33,12 +33,18 @@ export function SipAccountModal({
   const [transport, setTransport] = useState<TransportProtocol>('UDP');
   const [callMode, setCallMode] = useState<SipCallMode>('both');
   const [password, setPassword] = useState('');
+  const [stunServer, setStunServer] = useState('stun:stun.l.google.com:19302');
+  const [turnServer, setTurnServer] = useState('');
+  const [turnUsername, setTurnUsername] = useState('');
+  const [turnPassword, setTurnPassword] = useState('');
+  const [showAdvancedNat, setShowAdvancedNat] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (!open) return;
     setShowPassword(false);
+    setShowAdvancedNat(false);
     setError('');
     if (editing) {
       setName(editing.name);
@@ -52,6 +58,10 @@ export function SipAccountModal({
       setTransport(editing.transport);
       setCallMode(editing.callMode ?? 'both');
       setPassword(editing.password);
+      setStunServer(editing.stunServer || 'stun:stun.l.google.com:19302');
+      setTurnServer(editing.turnServer ?? '');
+      setTurnUsername(editing.turnUsername ?? '');
+      setTurnPassword(editing.turnPassword ?? '');
     } else {
       setName('');
       setUsername('');
@@ -62,6 +72,10 @@ export function SipAccountModal({
       setTransport('UDP');
       setCallMode('both');
       setPassword('');
+      setStunServer('stun:stun.l.google.com:19302');
+      setTurnServer('');
+      setTurnUsername('');
+      setTurnPassword('');
     }
   }, [open, editing]);
 
@@ -95,6 +109,11 @@ export function SipAccountModal({
     const proxy = outboundProxy.trim() || cleanDomain;
     const cleanAuth = authUsername.trim() || undefined;
 
+    const cleanStun = stunServer.trim() || 'stun:stun.l.google.com:19302';
+    const cleanTurn = turnServer.trim() || undefined;
+    const cleanTurnUser = turnUsername.trim() || undefined;
+    const cleanTurnPass = turnPassword || undefined;
+
     if (editing) {
       onUpdateAccount({
         ...editing,
@@ -107,6 +126,10 @@ export function SipAccountModal({
         transport,
         callMode,
         password,
+        stunServer: cleanStun,
+        turnServer: cleanTurn,
+        turnUsername: cleanTurnUser,
+        turnPassword: cleanTurnPass,
       });
     } else {
       onSaveDraft({
@@ -119,7 +142,10 @@ export function SipAccountModal({
         transport,
         callMode,
         password,
-        stunServer: 'stun:stun.l.google.com:19302',
+        stunServer: cleanStun,
+        turnServer: cleanTurn,
+        turnUsername: cleanTurnUser,
+        turnPassword: cleanTurnPass,
         backupProxy: '',
         priority: nextPriority,
         enabled: true,
@@ -286,6 +312,57 @@ export function SipAccountModal({
           >
             {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
           </button>
+        </div>
+
+        <div className="pt-1">
+          <button
+            type="button"
+            onClick={() => setShowAdvancedNat((v) => !v)}
+            className="text-xs font-semibold text-[var(--pd-accent)] hover:underline px-1"
+          >
+            {showAdvancedNat ? 'Hide STUN / TURN (NAT Settings)' : 'STUN / TURN (NAT Settings)'}
+          </button>
+          {showAdvancedNat && (
+            <div className="mt-2.5 space-y-2.5">
+              <input
+                type="text"
+                value={stunServer}
+                onChange={(e) => setStunServer(e.target.value)}
+                placeholder="STUN Server (e.g. stun:stun.l.google.com:19302)"
+                aria-label="STUN Server"
+                className={inputClass}
+              />
+              <input
+                type="text"
+                value={turnServer}
+                onChange={(e) => setTurnServer(e.target.value)}
+                placeholder="TURN Server (optional, turn:host:3478)"
+                aria-label="TURN Server"
+                className={inputClass}
+              />
+              <div className="grid grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  value={turnUsername}
+                  onChange={(e) => setTurnUsername(e.target.value)}
+                  placeholder="TURN User"
+                  aria-label="TURN Username"
+                  className={inputClass}
+                />
+                <input
+                  type="password"
+                  value={turnPassword}
+                  onChange={(e) => setTurnPassword(e.target.value)}
+                  placeholder="TURN Pass"
+                  aria-label="TURN Password"
+                  className={inputClass}
+                />
+              </div>
+              <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] px-1 leading-snug">
+                STUN runs directly on the RTP port for two-way audio. TURN credentials are stored for future relay support.
+              </p>
+            </div>
+          )}
         </div>
 
         {error && (
