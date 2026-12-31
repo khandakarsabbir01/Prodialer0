@@ -111,9 +111,37 @@ interface NativePluginApi {
     previewMs?: number;
   }) => Promise<{ playing: boolean }>;
   stopRingtone: () => Promise<{ stopped: boolean }>;
+  readClipboard: () => Promise<{ text: string }>;
+  getDeviceCountryIso: () => Promise<{ iso: string }>;
+  registerSipAccounts: (payload: {
+    accounts: Array<{
+      id: string;
+      name: string;
+      shortLabel: string;
+      host: string;
+      domain: string;
+      port: number;
+      transport: string;
+      username: string;
+      authUsername?: string;
+      password: string;
+      enabled: boolean;
+      callMode?: string;
+    }>;
+  }) => Promise<{ ok: boolean; count?: number; error?: string }>;
   placeSipCall: (payload: {
+    accountId?: string;
+    name?: string;
+    shortLabel?: string;
     number: string;
+    host?: string;
     domain?: string;
+    port?: number;
+    transport?: string;
+    username?: string;
+    authUsername?: string;
+    password?: string;
+    callMode?: string;
   }) => Promise<{ launched: boolean; mode?: string; noHandler?: boolean; error?: string }>;
   getActiveNativeCall: () => Promise<NativeCallStateEvent>;
   answerNativeCall: () => Promise<{ ok: boolean }>;
@@ -121,17 +149,21 @@ interface NativePluginApi {
   hangupNativeCall: () => Promise<{ ok: boolean }>;
   setNativeCallMuted: (payload: { muted: boolean }) => Promise<{ ok: boolean }>;
   setNativeCallSpeaker: (payload: { speaker: boolean }) => Promise<{ ok: boolean }>;
+  setNativeCallBluetooth: (payload: { enabled: boolean }) => Promise<{ ok: boolean; available?: boolean }>;
   setNativeCallHold: (payload: { hold: boolean }) => Promise<{ ok: boolean }>;
   sendNativeDtmf: (payload: { digit: string }) => Promise<{ ok: boolean }>;
   addListener?: (
-    eventName: 'nativeCallState',
-    listenerFunc: (event: NativeCallStateEvent) => void
+    eventName: 'nativeCallState' | 'sipRegistrationState',
+    listenerFunc: (event: any) => void
   ) => Promise<{ remove: () => Promise<void> }>;
 }
 
 export interface NativeCallStateEvent {
   active: boolean;
   callId?: string;
+  accountKind?: 'sim' | 'sip';
+  accountId?: string;
+  accountLabel?: string;
   phase: 'ringing' | 'connecting' | 'active' | 'ended';
   direction?: 'incoming' | 'outgoing';
   number?: string;
@@ -140,7 +172,18 @@ export interface NativeCallStateEvent {
   startedAt?: number;
   muted?: boolean;
   speaker?: boolean;
+  bluetooth?: boolean;
+  bluetoothAvailable?: boolean;
   hold?: boolean;
+  error?: string;
+}
+
+export interface NativeSipRegistrationEvent {
+  accountId: string;
+  status: 'registered' | 'failed' | 'registering';
+  latencyMs?: number;
+  statusCode?: number;
+  error?: string;
 }
 
 declare global {
@@ -473,18 +516,79 @@ export async function nativeStopRingtone(): Promise<void> {
   }
 }
 
+export async function nativeReadClipboard(): Promise<string> {
+  const plugin = getNativePlugin();
+  if (!plugin?.readClipboard) return '';
+  try {
+    const res = await plugin.readClipboard();
+    return (res.text || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export async function nativeGetDeviceCountryIso(): Promise<string> {
+  const plugin = getNativePlugin();
+  if (!plugin?.getDeviceCountryIso) return '';
+  try {
+    const res = await plugin.getDeviceCountryIso();
+    return (res.iso || '').trim().toUpperCase();
+  } catch {
+    return '';
+  }
+}
+
+export async function nativeRegisterSipAccounts(
+  accounts: Array<{
+    id: string;
+    name: string;
+    shortLabel: string;
+    host: string;
+    domain: string;
+    port: number;
+    transport: string;
+    username: string;
+    authUsername?: string;
+    password: string;
+    enabled: boolean;
+    callMode?: string;
+  }>
+): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin?.registerSipAccounts) return false;
+  try {
+    const res = await plugin.registerSipAccounts({ accounts });
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
 export async function nativePlaceSipCall(
-  number: string,
-  domain?: string
-): Promise<{ launched: boolean; mode?: string; noHandler?: boolean }> {
+  payload: {
+    accountId?: string;
+    name?: string;
+    shortLabel?: string;
+    number: string;
+    host?: string;
+    domain?: string;
+    port?: number;
+    transport?: string;
+    username?: string;
+    authUsername?: string;
+    password?: string;
+    callMode?: string;
+  }
+): Promise<{ launched: boolean; mode?: string; noHandler?: boolean; error?: string }> {
   const plugin = getNativePlugin();
   if (!plugin?.placeSipCall) return { launched: false, noHandler: true };
   try {
-    const res = await plugin.placeSipCall({ number, domain: domain || '' });
+    const res = await plugin.placeSipCall(payload);
     return {
       launched: Boolean(res.launched),
       mode: res.mode,
       noHandler: Boolean(res.noHandler),
+      error: res.error,
     };
   } catch {
     return { launched: false, noHandler: true };
@@ -556,6 +660,19 @@ export async function nativeSetCallSpeaker(speaker: boolean): Promise<boolean> {
   }
 }
 
+export async function nativeSetCallBluetooth(
+  enabled: boolean
+): Promise<{ ok: boolean; available?: boolean }> {
+  const plugin = getNativePlugin();
+  if (!plugin?.setNativeCallBluetooth) return { ok: false };
+  try {
+    const res = await plugin.setNativeCallBluetooth({ enabled });
+    return { ok: Boolean(res.ok), available: res.available };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export async function nativeSetCallHold(hold: boolean): Promise<boolean> {
   const plugin = getNativePlugin();
   if (!plugin?.setNativeCallHold) return false;
@@ -586,7 +703,34 @@ export function subscribeNativeCallState(
   let removed = false;
   let handle: { remove: () => Promise<void> } | null = null;
   void plugin
-    .addListener('nativeCallState', (event) => {
+    .addListener('nativeCallState', (event: NativeCallStateEvent) => {
+      if (!removed) cb(event);
+    })
+    .then((h) => {
+      if (removed) {
+        void h.remove();
+      } else {
+        handle = h;
+      }
+    })
+    .catch(() => {});
+  return () => {
+    removed = true;
+    if (handle) {
+      void handle.remove();
+    }
+  };
+}
+
+export function subscribeSipRegistrationState(
+  cb: (event: NativeSipRegistrationEvent) => void
+): () => void {
+  const plugin = getNativePlugin();
+  if (!plugin?.addListener) return () => {};
+  let removed = false;
+  let handle: { remove: () => Promise<void> } | null = null;
+  void plugin
+    .addListener('sipRegistrationState', (event: NativeSipRegistrationEvent) => {
       if (!removed) cb(event);
     })
     .then((h) => {

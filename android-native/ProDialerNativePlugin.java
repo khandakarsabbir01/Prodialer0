@@ -3,6 +3,8 @@ package com.prodialer;
 import android.Manifest;
 import android.app.Activity;
 import android.app.role.RoleManager;
+import android.content.ClipboardManager;
+import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.ContentProviderOperation;
 import android.content.ContentResolver;
@@ -114,6 +116,12 @@ import javax.net.ssl.SSLSocketFactory;
             strings = {
                 Manifest.permission.POST_NOTIFICATIONS
             }
+        ),
+        @Permission(
+            alias = "bluetooth",
+            strings = {
+                Manifest.permission.BLUETOOTH_CONNECT
+            }
         )
     }
 )
@@ -129,11 +137,37 @@ public class ProDialerNativePlugin extends Plugin {
     public void load() {
         super.load();
         ProDialerInCallService.setListener(this::emitNativeCallSnapshot);
+        Context ctx = getContext();
+        if (ctx != null) {
+            ProDialerSipEngine engine = ProDialerSipEngine.getInstance(ctx);
+            engine.setListener(new ProDialerSipEngine.EngineListener() {
+                @Override
+                public void onSipRegistrationChanged(ProDialerSipEngine.RegistrationEvent event) {
+                    JSObject obj = new JSObject();
+                    obj.put("accountId", event.accountId);
+                    obj.put("status", event.status);
+                    obj.put("latencyMs", event.latencyMs);
+                    obj.put("statusCode", event.statusCode);
+                    if (event.error != null) obj.put("error", event.error);
+                    notifyListeners("sipRegistrationState", obj, true);
+                }
+
+                @Override
+                public void onSipCallStateChanged(ProDialerSipEngine.SipCallSnapshot snap) {
+                    if (snap != null && !snap.active && getActivity() instanceof MainActivity) {
+                        ((MainActivity) getActivity()).applyCallWakeFlags(null);
+                    }
+                    notifyListeners("nativeCallState", sipSnapshotToJs(snap), true);
+                }
+            });
+        }
     }
 
     @Override
     protected void handleOnDestroy() {
         ProDialerInCallService.setListener(null);
+        ProDialerSipEngine engine = ProDialerSipEngine.peekInstance();
+        if (engine != null) engine.setListener(null);
         super.handleOnDestroy();
     }
 
@@ -146,6 +180,9 @@ public class ProDialerNativePlugin extends Plugin {
         }
         obj.put("active", snap.active);
         obj.put("callId", snap.callId != null ? snap.callId : "");
+        obj.put("accountKind", "sim");
+        obj.put("accountId", "sim-1");
+        obj.put("accountLabel", "SIM Call");
         obj.put("phase", snap.phase != null ? snap.phase : "ended");
         obj.put("direction", snap.direction != null ? snap.direction : "incoming");
         obj.put("number", snap.number != null ? snap.number : "");
@@ -154,7 +191,38 @@ public class ProDialerNativePlugin extends Plugin {
         obj.put("startedAt", snap.startedAt);
         obj.put("muted", snap.muted);
         obj.put("speaker", snap.speaker);
+        obj.put("bluetooth", snap.bluetooth);
+        obj.put("bluetoothAvailable", snap.bluetoothAvailable);
         obj.put("hold", snap.hold);
+        return obj;
+    }
+
+    private JSObject sipSnapshotToJs(ProDialerSipEngine.SipCallSnapshot snap) {
+        JSObject obj = new JSObject();
+        if (snap == null) {
+            obj.put("active", false);
+            obj.put("phase", "ended");
+            return obj;
+        }
+        obj.put("active", snap.active);
+        obj.put("callId", snap.callId != null ? snap.callId : "");
+        obj.put("accountKind", "sip");
+        obj.put("accountId", snap.accountId != null ? snap.accountId : "");
+        obj.put("accountLabel", snap.accountLabel != null ? snap.accountLabel : "SIP");
+        obj.put("phase", snap.phase != null ? snap.phase : "ended");
+        obj.put("direction", snap.direction != null ? snap.direction : "outgoing");
+        obj.put("number", snap.number != null ? snap.number : "");
+        obj.put("displayName", snap.displayName != null ? snap.displayName : "");
+        obj.put("ringStartedAt", snap.ringStartedAt);
+        obj.put("startedAt", snap.startedAt);
+        obj.put("muted", snap.muted);
+        obj.put("speaker", snap.speaker);
+        obj.put("bluetooth", snap.bluetooth);
+        obj.put("bluetoothAvailable", snap.bluetoothAvailable);
+        obj.put("hold", snap.hold);
+        if (snap.error != null && !snap.error.isEmpty()) {
+            obj.put("error", snap.error);
+        }
         return obj;
     }
 
@@ -297,6 +365,11 @@ public class ProDialerNativePlugin extends Plugin {
                 requestPermissionForAlias("notifications", call, "notificationsCallback");
                 return;
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && !hasPerm(Manifest.permission.BLUETOOTH_CONNECT)) {
+                requestPermissionForAlias("bluetooth", call, "bluetoothCallback");
+                return;
+            }
             call.resolve(buildStatusObject());
             return;
         }
@@ -314,11 +387,26 @@ public class ProDialerNativePlugin extends Plugin {
             requestPermissionForAlias("notifications", call, "notificationsCallback");
             return;
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            && !hasPerm(Manifest.permission.BLUETOOTH_CONNECT)) {
+            requestPermissionForAlias("bluetooth", call, "bluetoothCallback");
+            return;
+        }
         call.resolve(buildStatusObject());
     }
 
     @PermissionCallback
     private void notificationsCallback(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            && !hasPerm(Manifest.permission.BLUETOOTH_CONNECT)) {
+            requestPermissionForAlias("bluetooth", call, "bluetoothCallback");
+            return;
+        }
+        call.resolve(buildStatusObject());
+    }
+
+    @PermissionCallback
+    private void bluetoothCallback(PluginCall call) {
         call.resolve(buildStatusObject());
     }
 
@@ -629,8 +717,8 @@ public class ProDialerNativePlugin extends Plugin {
                 int durIdx = cursor.getColumnIndex(CallLog.Calls.DURATION);
                 int accIdx = cursor.getColumnIndex(CallLog.Calls.PHONE_ACCOUNT_ID);
 
-                int limit = 500;
-                while (cursor.moveToNext() && list.length() < limit) {
+                // Load ALL call logs stored on the phone (no artificial cap)
+                while (cursor.moveToNext()) {
                     String id = idIdx >= 0 ? cursor.getString(idIdx) : String.valueOf(list.length());
                     String number = numIdx >= 0 ? cursor.getString(numIdx) : "";
                     if (number == null || number.trim().isEmpty()) {
@@ -1497,61 +1585,213 @@ public class ProDialerNativePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void readClipboard(PluginCall call) {
+        mainHandler.post(() -> {
+            JSObject res = new JSObject();
+            String text = "";
+            try {
+                Context ctx = getContext();
+                if (ctx != null) {
+                    ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null && cm.hasPrimaryClip()) {
+                        ClipData clip = cm.getPrimaryClip();
+                        if (clip != null && clip.getItemCount() > 0) {
+                            CharSequence cs = clip.getItemAt(0).coerceToText(ctx);
+                            if (cs != null) text = cs.toString().trim();
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            res.put("text", text);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void getDeviceCountryIso(PluginCall call) {
+        JSObject res = new JSObject();
+        String iso = "";
+        try {
+            Context ctx = getContext();
+            if (ctx != null) {
+                android.telephony.TelephonyManager tm =
+                    (android.telephony.TelephonyManager) ctx.getSystemService(Context.TELEPHONY_SERVICE);
+                if (tm != null) {
+                    String net = tm.getNetworkCountryIso();
+                    if (net != null && !net.trim().isEmpty()) iso = net.trim().toUpperCase(Locale.US);
+                    if (iso.isEmpty()) {
+                        String sim = tm.getSimCountryIso();
+                        if (sim != null && !sim.trim().isEmpty()) iso = sim.trim().toUpperCase(Locale.US);
+                    }
+                }
+            }
+            if (iso.isEmpty()) {
+                iso = Locale.getDefault().getCountry();
+            }
+        } catch (Exception ignored) {
+        }
+        res.put("iso", iso != null ? iso.toUpperCase(Locale.US) : "");
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void registerSipAccounts(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            call.resolve(res);
+            return;
+        }
+        try {
+            JSArray arr = call.getArray("accounts");
+            List<ProDialerSipEngine.SipAccountConfig> configs = new ArrayList<>();
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject obj = arr.optJSONObject(i);
+                    if (obj == null) continue;
+                    boolean enabled = obj.optBoolean("enabled", true);
+                    if (!enabled) continue;
+                    String host = obj.optString("host", "").trim();
+                    String domain = obj.optString("domain", host).trim();
+                    if (host.isEmpty()) host = domain;
+                    configs.add(new ProDialerSipEngine.SipAccountConfig(
+                        obj.optString("id", ""),
+                        obj.optString("name", "SIP"),
+                        obj.optString("shortLabel", "SIP"),
+                        host,
+                        domain,
+                        obj.optInt("port", 5060),
+                        obj.optString("transport", "UDP"),
+                        obj.optString("username", ""),
+                        obj.optString("authUsername", ""),
+                        obj.optString("password", ""),
+                        obj.optString("callMode", "both")
+                    ));
+                }
+            }
+            ProDialerSipEngine.getInstance(ctx).configureAccounts(configs);
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            res.put("count", configs.size());
+            call.resolve(res);
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            res.put("error", e.getMessage());
+            call.resolve(res);
+        }
+    }
+
+    @PluginMethod
     public void getActiveNativeCall(PluginCall call) {
+        ProDialerSipEngine engine = ProDialerSipEngine.peekInstance();
+        if (engine != null && engine.hasActiveCall()) {
+            call.resolve(sipSnapshotToJs(engine.getLatestSnapshot()));
+            return;
+        }
         ProDialerInCallService.CallSnapshot snap = ProDialerInCallService.getLatestSnapshot();
         call.resolve(snapshotToJs(snap));
     }
 
     @PluginMethod
     public void answerNativeCall(PluginCall call) {
+        ProDialerSipEngine engine = ProDialerSipEngine.peekInstance();
+        boolean ok = (engine != null && engine.hasActiveCall())
+            ? engine.answerIncomingCall()
+            : ProDialerInCallService.answerCurrentCall();
         JSObject res = new JSObject();
-        res.put("ok", ProDialerInCallService.answerCurrentCall());
+        res.put("ok", ok);
         call.resolve(res);
     }
 
     @PluginMethod
     public void rejectNativeCall(PluginCall call) {
+        ProDialerSipEngine engine = ProDialerSipEngine.peekInstance();
+        boolean ok = (engine != null && engine.hasActiveCall())
+            ? engine.rejectIncomingCall()
+            : ProDialerInCallService.rejectCurrentCall();
         JSObject res = new JSObject();
-        res.put("ok", ProDialerInCallService.rejectCurrentCall());
+        res.put("ok", ok);
         call.resolve(res);
     }
 
     @PluginMethod
     public void hangupNativeCall(PluginCall call) {
+        ProDialerSipEngine engine = ProDialerSipEngine.peekInstance();
+        boolean ok = (engine != null && engine.hasActiveCall())
+            ? engine.hangupCall()
+            : ProDialerInCallService.hangupCurrentCall();
         JSObject res = new JSObject();
-        res.put("ok", ProDialerInCallService.hangupCurrentCall());
+        res.put("ok", ok);
         call.resolve(res);
     }
 
     @PluginMethod
     public void setNativeCallMuted(PluginCall call) {
         boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
+        ProDialerSipEngine engine = ProDialerSipEngine.peekInstance();
+        boolean ok = (engine != null && engine.hasActiveCall())
+            ? engine.setMuted(muted)
+            : ProDialerInCallService.setCallMuted(muted);
         JSObject res = new JSObject();
-        res.put("ok", ProDialerInCallService.setCallMuted(muted));
+        res.put("ok", ok);
         call.resolve(res);
     }
 
     @PluginMethod
     public void setNativeCallSpeaker(PluginCall call) {
         boolean speaker = Boolean.TRUE.equals(call.getBoolean("speaker", false));
+        ProDialerSipEngine engine = ProDialerSipEngine.peekInstance();
+        boolean ok = (engine != null && engine.hasActiveCall())
+            ? engine.setSpeaker(speaker)
+            : ProDialerInCallService.setCallSpeaker(speaker);
         JSObject res = new JSObject();
-        res.put("ok", ProDialerInCallService.setCallSpeaker(speaker));
+        res.put("ok", ok);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void setNativeCallBluetooth(PluginCall call) {
+        boolean enable = Boolean.TRUE.equals(call.getBoolean("enabled", true));
+        ProDialerSipEngine engine = ProDialerSipEngine.peekInstance();
+        boolean ok;
+        if (engine != null && engine.hasActiveCall()) {
+            ok = engine.setBluetooth(enable);
+        } else {
+            ok = ProDialerInCallService.setCallBluetooth(enable);
+            if (!ok && getContext() != null) {
+                ok = ProDialerSipEngine.applyAudioRoute(getContext(), enable ? "bluetooth" : "earpiece");
+            }
+        }
+        JSObject res = new JSObject();
+        res.put("ok", ok);
+        res.put("available", getContext() != null && ProDialerSipEngine.isBluetoothHeadsetAvailable(getContext()));
         call.resolve(res);
     }
 
     @PluginMethod
     public void setNativeCallHold(PluginCall call) {
         boolean hold = Boolean.TRUE.equals(call.getBoolean("hold", false));
+        ProDialerSipEngine engine = ProDialerSipEngine.peekInstance();
+        boolean ok = (engine != null && engine.hasActiveCall())
+            ? engine.setHold(hold)
+            : ProDialerInCallService.setCallHold(hold);
         JSObject res = new JSObject();
-        res.put("ok", ProDialerInCallService.setCallHold(hold));
+        res.put("ok", ok);
         call.resolve(res);
     }
 
     @PluginMethod
     public void sendNativeDtmf(PluginCall call) {
         String digit = call.getString("digit", "");
+        ProDialerSipEngine engine = ProDialerSipEngine.peekInstance();
+        boolean ok = (engine != null && engine.hasActiveCall())
+            ? engine.sendDtmf(digit)
+            : ProDialerInCallService.playDtmf(digit);
         JSObject res = new JSObject();
-        res.put("ok", ProDialerInCallService.playDtmf(digit));
+        res.put("ok", ok);
         call.resolve(res);
     }
 
@@ -1619,7 +1859,17 @@ public class ProDialerNativePlugin extends Plugin {
     @PluginMethod
     public void placeSipCall(PluginCall call) {
         String rawNumber = call.getString("number", "").trim();
+        String host = call.getString("host", "").trim();
         String domain = call.getString("domain", "").trim();
+        String username = call.getString("username", "").trim();
+        String authUsername = call.getString("authUsername", "").trim();
+        String password = call.getString("password", "");
+        String accountId = call.getString("accountId", "sip-1").trim();
+        String name = call.getString("name", "SIP").trim();
+        String shortLabel = call.getString("shortLabel", "SIP").trim();
+        String transport = call.getString("transport", "UDP").trim().toUpperCase(Locale.US);
+        String callMode = call.getString("callMode", "both").trim();
+        int port = call.getInt("port", 5060);
         Context ctx = getContext();
 
         if (ctx == null || rawNumber.isEmpty()) {
@@ -1630,15 +1880,58 @@ public class ProDialerNativePlugin extends Plugin {
             return;
         }
 
+        if (host.isEmpty()) host = domain;
+        if (domain.isEmpty()) domain = host;
+
+        // 1. Place call DIRECTLY using ProDialer's built-in SIP/RTP G.711 VoIP engine!
+        if (!host.isEmpty() && !username.isEmpty()) {
+            if (!hasPerm(Manifest.permission.RECORD_AUDIO)) {
+                JSObject res = new JSObject();
+                res.put("launched", false);
+                res.put("error", "Microphone permission required for SIP calls");
+                call.resolve(res);
+                return;
+            }
+            if ("incoming_only".equals(callMode)) {
+                JSObject res = new JSObject();
+                res.put("launched", false);
+                res.put("error", "This SIP account is set to Receive Only");
+                call.resolve(res);
+                return;
+            }
+            ProDialerSipEngine.SipAccountConfig cfg = new ProDialerSipEngine.SipAccountConfig(
+                accountId,
+                name,
+                shortLabel,
+                host,
+                domain,
+                port,
+                transport,
+                username,
+                authUsername,
+                password,
+                callMode
+            );
+            boolean started = ProDialerSipEngine.getInstance(ctx).startOutgoingCall(cfg, rawNumber);
+            JSObject res = new JSObject();
+            res.put("launched", started);
+            res.put("mode", "builtin_sip");
+            if (!started) {
+                res.put("error", "TLS".equals(transport)
+                    ? "Built-in SIP calling supports UDP or TCP. Please change transport in SIP settings."
+                    : "Could not start SIP call. Check server & credentials.");
+            }
+            call.resolve(res);
+            return;
+        }
+
+        // 2. Fallback: hand off to a real third-party SIP app if account credentials are missing.
         String target = rawNumber.contains("@") || domain.isEmpty()
             ? rawNumber
             : rawNumber + "@" + domain;
         Uri sipUri = Uri.parse("sip:" + Uri.encode(target, "@.+:-_"));
 
         try {
-            // 1. Prefer a real third-party SIP app (e.g. Linphone, Zoiper, GS Wave).
-            //    Explicitly exclude system Telecom/Dialer so Android never pops up
-            //    "Can't place call because there are no calling accounts which support calls of this type."
             if (tryLaunchThirdPartySipIntent(ctx, Intent.ACTION_CALL, sipUri)
                 || tryLaunchThirdPartySipIntent(ctx, Intent.ACTION_DIAL, sipUri)
                 || tryLaunchThirdPartySipIntent(ctx, Intent.ACTION_VIEW, sipUri)) {
@@ -1649,7 +1942,6 @@ public class ProDialerNativePlugin extends Plugin {
                 return;
             }
 
-            // 2. Only fall back to Android Telecom ACTION_CALL if a real SIP PhoneAccount exists.
             if (hasPerm(Manifest.permission.CALL_PHONE) && hasTelecomSipAccount(ctx)) {
                 try {
                     Intent callIntent = new Intent(Intent.ACTION_CALL, sipUri);
@@ -1667,6 +1959,7 @@ public class ProDialerNativePlugin extends Plugin {
             JSObject res = new JSObject();
             res.put("launched", false);
             res.put("noHandler", true);
+            res.put("error", "Add SIP server, username & password in Settings to call with ProDialer.");
             call.resolve(res);
         } catch (Exception e) {
             JSObject res = new JSObject();

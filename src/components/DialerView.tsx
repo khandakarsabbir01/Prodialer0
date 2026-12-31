@@ -31,6 +31,13 @@ import {
   toT9Digits,
   triggerHaptic,
 } from '../utils/format';
+import {
+  detectBangladeshOperator,
+  detectCountryFromNumber,
+  phonesMatchExact,
+  toComparableDigits,
+} from '../data/countryCodes';
+import { isNativeAndroid, nativeReadClipboard } from '../utils/nativeBridge';
 
 interface DialerViewProps {
   t: Translations;
@@ -57,6 +64,7 @@ interface DialerViewProps {
   onOpenSms: (number: string, contact?: Contact) => void;
   onQuickAddContact: (phone: string) => void;
   onOpenSipSettings: () => void;
+  onNotify?: (text: string, kind?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
 const KEYPAD_KEYS = [
@@ -97,6 +105,7 @@ export function DialerView({
   onOpenSms,
   onQuickAddContact,
   onOpenSipSettings,
+  onNotify,
 }: DialerViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [clipboardText, setClipboardText] = useState<string>('');
@@ -130,18 +139,24 @@ export function DialerView({
 
   // Opportunistically read clipboard on mount for the Paste chip
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) return;
-    navigator.clipboard
-      .readText()
-      .then((text) => {
-        const cleaned = text.trim();
-        if (cleaned && /[0-9+]/.test(cleaned) && cleaned.length <= 24) {
-          setClipboardText(cleaned);
+    const readClip = async () => {
+      try {
+        let text = '';
+        if (isNativeAndroid()) {
+          text = await nativeReadClipboard();
         }
-      })
-      .catch(() => {
+        if (!text && typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+          text = (await navigator.clipboard.readText()).trim();
+        }
+        if (text && /[0-9+]/.test(text) && text.length <= 40) {
+          const cleaned = text.replace(/[^0-9+*#]/g, '');
+          setClipboardText(cleaned || text.slice(0, 24));
+        }
+      } catch {
         // Clipboard permission not granted until tapped
-      });
+      }
+    };
+    void readClip();
   }, []);
 
   const enabledSims = useMemo(() => simAccounts.filter((s) => s.enabled), [simAccounts]);
@@ -187,16 +202,19 @@ export function DialerView({
     const q = (dialNumber || searchQuery).trim();
     if (!q) return contacts.filter((c) => c.favorite).slice(0, 6);
     const digitsOnly = normalizePhone(q);
+    const compDigits = toComparableDigits(q);
     const lower = q.toLowerCase();
     return contacts
       .filter((c) => {
         const phoneClean = normalizePhone(c.phone);
+        const phoneComp = toComparableDigits(c.phone);
         const nameLower = c.name.toLowerCase();
         const t9Name = toT9Digits(c.name);
         return (
           nameLower.includes(lower) ||
           (c.company?.toLowerCase().includes(lower) ?? false) ||
           (digitsOnly.length > 0 && phoneClean.includes(digitsOnly)) ||
+          (compDigits.length >= 2 && phoneComp.includes(compDigits)) ||
           (digitsOnly.length > 0 && t9Name.includes(digitsOnly))
         );
       })
@@ -206,10 +224,35 @@ export function DialerView({
   const recentCalls = useMemo(() => callHistory.slice(0, 4), [callHistory]);
 
   const exactContactMatch = useMemo(() => {
-    const normalized = normalizePhone(dialNumber);
-    if (!normalized) return undefined;
-    return contacts.find((c) => normalizePhone(c.phone) === normalized);
+    if (!dialNumber.trim()) return undefined;
+    return contacts.find((c) => phonesMatchExact(c.phone, dialNumber));
   }, [contacts, dialNumber]);
+
+  // Auto-detect Bangladesh mobile SIM, IP telephony (096xx), PSTN landline, or hotline
+  const detectedOperator = useMemo(
+    () => detectBangladeshOperator(dialNumber),
+    [dialNumber]
+  );
+
+  // Auto-detect worldwide country code when user types +... or 00...
+  const detectedCountry = useMemo(
+    () => detectCountryFromNumber(dialNumber),
+    [dialNumber]
+  );
+
+  useEffect(() => {
+    if (detectedCountry && detectedCountry.code !== callingCountryCode) {
+      onUpdateCountry(detectedCountry.code, detectedCountry.name);
+    }
+  }, [detectedCountry, callingCountryCode, onUpdateCountry]);
+
+  const activeCountry = useMemo(
+    () =>
+      detectedCountry ??
+      COUNTRY_CODES.find((c) => c.code === callingCountryCode) ??
+      COUNTRY_CODES[0],
+    [detectedCountry, callingCountryCode]
+  );
 
   const pressDigit = (digit: string) => {
     if (dtmfEnabled) playDtmfTone(digit);
@@ -353,19 +396,27 @@ export function DialerView({
   };
 
   const handlePaste = async () => {
-    if (clipboardText) {
-      onDialNumberChange(clipboardText);
-      return;
-    }
+    let raw = '';
     try {
-      const text = (await navigator.clipboard.readText()).trim();
-      if (text) {
-        setClipboardText(text);
-        onDialNumberChange(text);
+      if (isNativeAndroid()) {
+        raw = await nativeReadClipboard();
+      }
+      if (!raw && typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+        raw = (await navigator.clipboard.readText()).trim();
       }
     } catch {
-      // Clipboard blocked in current context
+      // Fall back to cached clipboard text if available
     }
+    const candidate = (raw || clipboardText || '').trim();
+    if (!candidate) {
+      onNotify?.('Clipboard is empty — copy a phone number first.', 'warning');
+      return;
+    }
+    const cleaned = candidate.replace(/[^0-9+*#]/g, '');
+    const finalVal = cleaned || candidate;
+    setClipboardText(finalVal);
+    applyDialNumber(finalVal);
+    if (vibrateOnKeypress) triggerHaptic(14);
   };
 
   const triggerSimCall = () => {
@@ -427,7 +478,7 @@ export function DialerView({
       {/* Main Dialer Column (Matches reference screenshot) */}
       <section className="lg:col-span-5 xl:col-span-5 w-full max-w-md mx-auto flex flex-col items-center">
         {/* Large Centered Number Input */}
-        <div className="w-full text-center pt-1 pb-2 px-2">
+        <div className="w-full text-center pt-0.5 pb-1.5 px-2">
           <input
             ref={inputRef}
             type="tel"
@@ -441,157 +492,199 @@ export function DialerView({
             }}
             placeholder="Enter Number"
             aria-label="Phone number"
-            className="w-full bg-transparent text-center text-[32px] sm:text-[36px] font-bold tracking-tight text-[#0B1526] dark:text-[#F1F5F9] placeholder:text-[#7C8CA4] dark:placeholder:text-[#475569] focus:outline-none focus:ring-0 tabular-nums"
+            className="w-full bg-transparent text-center text-[28px] sm:text-[34px] font-bold tracking-tight text-[#0B1526] dark:text-[#F1F5F9] placeholder:text-[#7C8CA4] dark:placeholder:text-[#475569] focus:outline-none focus:ring-0 tabular-nums"
           />
 
-          {exactContactMatch ? (
-            <div className="text-xs font-semibold text-[var(--pd-accent)] mt-0.5 truncate">
-              {exactContactMatch.name}
-              {exactContactMatch.company ? ` · ${exactContactMatch.company}` : ''}
-            </div>
-          ) : dialNumber ? (
+          {/* Live Operator & Saved Contact Floating Banner */}
+          <div className="min-h-[26px] flex flex-wrap items-center justify-center gap-1.5 mt-0.5">
+            {detectedOperator && (
+              <span
+                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${detectedOperator.colorClass}`}
+              >
+                {detectedOperator.name}
+              </span>
+            )}
+            {exactContactMatch && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--pd-accent)]/12 text-[var(--pd-accent)] text-[11px] font-bold truncate max-w-[260px]">
+                <span className="w-4 h-4 rounded-full bg-[var(--pd-accent)] text-white text-[9px] flex items-center justify-center shrink-0">
+                  {getInitials(exactContactMatch.name)}
+                </span>
+                <span className="truncate">
+                  {exactContactMatch.name}
+                  {exactContactMatch.company ? ` · ${exactContactMatch.company}` : ''}
+                </span>
+              </span>
+            )}
+          </div>
+
+          {/* Floating partial saved contact suggestion right below the dialed number */}
+          {!exactContactMatch && dialNumber && matchingContacts.length > 0 && (
+            <button
+              type="button"
+              onClick={() => applyDialNumber(matchingContacts[0].phone)}
+              className="mt-1.5 inline-flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-white dark:bg-[#112240] border border-[var(--pd-accent)]/40 shadow-sm max-w-full hover:border-[var(--pd-accent)] transition-colors"
+            >
+              <span className="w-6 h-6 rounded-full bg-[var(--pd-accent)] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                {getInitials(matchingContacts[0].name)}
+              </span>
+              <span className="text-left min-w-0">
+                <span className="block text-xs font-bold text-[#0B1526] dark:text-[#F1F5F9] truncate max-w-[180px]">
+                  {matchingContacts[0].name}
+                </span>
+                <span className="block text-[10px] font-mono text-[#52647D] dark:text-[#94A3B8] truncate">
+                  {matchingContacts[0].phone}
+                </span>
+              </span>
+            </button>
+          )}
+
+          {!exactContactMatch && dialNumber && (
             <div className="flex items-center justify-center gap-3 mt-1">
               <button
                 type="button"
                 onClick={() => onQuickAddContact(dialNumber)}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--pd-accent)] hover:underline"
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--pd-accent)] hover:underline"
               >
-                <UserPlus className="w-3.5 h-3.5" />
+                <UserPlus className="w-3 h-3" />
                 Save contact
               </button>
               <button
                 type="button"
                 onClick={() => onOpenSms(dialNumber)}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white"
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white"
               >
-                <MessageSquare className="w-3.5 h-3.5" />
+                <MessageSquare className="w-3 h-3" />
                 SMS
               </button>
             </div>
-          ) : null}
+          )}
         </div>
 
         {/* Centered Compact Controls Stack */}
-        <div className="flex flex-col items-center gap-2.5 mb-5 w-full relative">
-          {/* Paste chip */}
-          <button
-            type="button"
-            onClick={() => void handlePaste()}
-            className="inline-flex items-center gap-1.5 px-4 h-9 rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-semibold text-[#0B1526] dark:text-[#E2E8F0] hover:border-[var(--pd-accent)] transition-colors shadow-xs max-w-[240px]"
-          >
-            <ClipboardPaste className="w-3.5 h-3.5 text-[var(--pd-accent)] shrink-0" />
-            <span className="truncate">
-              {clipboardText ? `Paste ${clipboardText}` : 'Paste'}
-            </span>
-          </button>
-
-          {/* SIM Picker selector */}
-          <div className="relative">
+        <div className="flex flex-col items-center gap-1.5 mb-3 w-full relative">
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {/* Paste chip */}
             <button
               type="button"
-              onClick={() => setShowSimDropdown((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-4 h-9 rounded-full bg-[#E8F1FF] dark:bg-[#112240] border border-[#C7DCFF] dark:border-[#1E3A6E] text-xs font-semibold text-[#1D4ED8] dark:text-[#93C5FD] transition-colors"
+              onClick={() => void handlePaste()}
+              className="inline-flex items-center gap-1.5 px-3.5 h-8 rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[11px] font-semibold text-[#0B1526] dark:text-[#E2E8F0] hover:border-[var(--pd-accent)] transition-colors shadow-xs max-w-[180px]"
             >
-              <Phone className="w-3.5 h-3.5 shrink-0" />
-              <span>{currentSimLabel}</span>
-              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+              <ClipboardPaste className="w-3.5 h-3.5 text-[var(--pd-accent)] shrink-0" />
+              <span className="truncate">
+                {clipboardText ? `Paste ${clipboardText}` : 'Paste'}
+              </span>
             </button>
 
-            {showSimDropdown && (
-              <div className="absolute left-1/2 -translate-x-1/2 top-11 z-30 w-56 rounded-2xl bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] shadow-xl p-1.5 space-y-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUpdateDefaultSim('ask');
-                    setShowSimDropdown(false);
-                  }}
-                  className={`w-full px-3 py-2 rounded-xl text-left text-xs font-semibold transition-colors ${
-                    defaultSimId === 'ask'
-                      ? 'bg-[var(--pd-accent)] text-white'
-                      : 'text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]'
-                  }`}
-                >
-                  Ask every time
-                </button>
-                {enabledSims.map((sim) => (
+            {/* SIM Picker selector */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowSimDropdown((v) => !v)}
+                className="inline-flex items-center gap-1 px-3 h-8 rounded-full bg-[#E8F1FF] dark:bg-[#112240] border border-[#C7DCFF] dark:border-[#1E3A6E] text-[11px] font-semibold text-[#1D4ED8] dark:text-[#93C5FD] transition-colors"
+              >
+                <Phone className="w-3 h-3 shrink-0" />
+                <span>{currentSimLabel}</span>
+                <ChevronDown className="w-3 h-3 shrink-0" />
+              </button>
+
+              {showSimDropdown && (
+                <div className="absolute left-1/2 -translate-x-1/2 top-9 z-30 w-60 rounded-2xl bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] shadow-xl p-1.5 space-y-1">
                   <button
-                    key={sim.id}
                     type="button"
                     onClick={() => {
-                      onUpdateDefaultSim(sim.id);
-                      onSelectAccount(sim.id);
+                      onUpdateDefaultSim('ask');
                       setShowSimDropdown(false);
                     }}
                     className={`w-full px-3 py-2 rounded-xl text-left text-xs font-semibold transition-colors ${
-                      defaultSimId === sim.id
+                      defaultSimId === 'ask'
                         ? 'bg-[var(--pd-accent)] text-white'
                         : 'text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]'
                     }`}
                   >
-                    {sim.label} · {sim.carrier}
+                    No default · Ask every time
                   </button>
-                ))}
-              </div>
-            )}
+                  {enabledSims.map((sim) => (
+                    <button
+                      key={sim.id}
+                      type="button"
+                      onClick={() => {
+                        onUpdateDefaultSim(sim.id);
+                        onSelectAccount(sim.id);
+                        setShowSimDropdown(false);
+                      }}
+                      className={`w-full px-3 py-2 rounded-xl text-left text-xs font-semibold transition-colors ${
+                        defaultSimId === sim.id
+                          ? 'bg-[var(--pd-accent)] text-white'
+                          : 'text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]'
+                      }`}
+                    >
+                      {sim.label} · {sim.carrier}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* Calling Country selector */}
-          <label className="relative inline-flex items-center px-4 h-8 rounded-full bg-[#EAF7F0] dark:bg-[#0B291D] text-xs font-semibold text-[#0F766E] dark:text-[#5EEAD4] cursor-pointer">
-            <select
-              value={callingCountryCode}
-              onChange={(e) => {
-                const match = COUNTRY_CODES.find((c) => c.code === e.target.value);
-                onUpdateCountry(e.target.value, match?.name ?? 'Bangladesh');
-              }}
-              aria-label="Calling country"
-              className="bg-transparent pr-1 text-xs font-semibold focus:outline-none cursor-pointer"
-            >
-              {COUNTRY_CODES.map((c) => (
-                <option key={c.code} value={c.code} className="text-[#0B1526]">
-                  {c.name} {c.code}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {/* Worldwide Calling Country selector (auto-detects on +code) */}
+            <label className="relative inline-flex items-center px-3 h-7 rounded-full bg-[#EAF7F0] dark:bg-[#0B291D] text-[11px] font-semibold text-[#0F766E] dark:text-[#5EEAD4] cursor-pointer max-w-[200px]">
+              <select
+                value={activeCountry.iso}
+                onChange={(e) => {
+                  const match = COUNTRY_CODES.find((c) => c.iso === e.target.value);
+                  if (match) onUpdateCountry(match.code, match.name);
+                }}
+                aria-label="Calling country"
+                className="bg-transparent pr-1 text-[11px] font-semibold focus:outline-none cursor-pointer truncate max-w-[180px]"
+              >
+                {COUNTRY_CODES.map((c) => (
+                  <option key={`${c.iso}-${c.code}`} value={c.iso} className="text-[#0B1526]">
+                    {c.flag} {c.name} ({c.code})
+                  </option>
+                ))}
+              </select>
+            </label>
 
-          {/* SIP Status chip */}
-          <button
-            type="button"
-            onClick={onOpenSipSettings}
-            className={`inline-flex items-center gap-1.5 px-3.5 h-7 rounded-full text-[11px] font-semibold transition-colors ${
-              registeredSipCount > 0 && downSipCount === 0
-                ? 'bg-[#EAF7F0] dark:bg-[#0B291D] text-[#15803D] dark:text-[#4ADE80]'
-                : registeredSipCount > 0 && downSipCount > 0
-                ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
-                : downSipCount > 0
-                ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400'
-                : checkingSipCount > 0
-                ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
-                : 'bg-[#F1F5F9] dark:bg-[#111D33] text-[#52647D] dark:text-[#94A3B8]'
-            }`}
-          >
-            <Wifi className="w-3.5 h-3.5" />
-            <span>
-              {registeredSipCount > 0 && downSipCount > 0
-                ? `SIP Online (${registeredSipCount}) · ${downSipCount} Down`
-                : registeredSipCount > 0
-                ? `SIP Online (${registeredSipCount})`
-                : downSipCount > 0
-                ? `SIP Server Down (${downSipCount})`
-                : checkingSipCount > 0
-                ? 'Checking SIP...'
-                : 'SIP Offline · Tap to setup'}
-            </span>
-          </button>
+            {/* SIP Status chip */}
+            <button
+              type="button"
+              onClick={onOpenSipSettings}
+              className={`inline-flex items-center gap-1 px-3 h-7 rounded-full text-[11px] font-semibold transition-colors ${
+                registeredSipCount > 0 && downSipCount === 0
+                  ? 'bg-[#EAF7F0] dark:bg-[#0B291D] text-[#15803D] dark:text-[#4ADE80]'
+                  : registeredSipCount > 0 && downSipCount > 0
+                  ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                  : downSipCount > 0
+                  ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400'
+                  : checkingSipCount > 0
+                  ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                  : 'bg-[#F1F5F9] dark:bg-[#111D33] text-[#52647D] dark:text-[#94A3B8]'
+              }`}
+            >
+              <Wifi className="w-3 h-3" />
+              <span>
+                {registeredSipCount > 0 && downSipCount > 0
+                  ? `SIP ${registeredSipCount} Up · ${downSipCount} Down`
+                  : registeredSipCount > 0
+                  ? `SIP Online (${registeredSipCount})`
+                  : downSipCount > 0
+                  ? `SIP Down (${downSipCount})`
+                  : checkingSipCount > 0
+                  ? 'Checking SIP...'
+                  : 'SIP Offline'}
+              </span>
+            </button>
+          </div>
         </div>
 
-        {/* Soft Container with Circular 3×4 Keypad */}
+        {/* Compact Soft Container with Circular 3×4 Keypad */}
         <div
-          className="w-full rounded-[32px] bg-[#EEF2F9] dark:bg-[#0C1424] border border-[#E2E8F0] dark:border-[#1E2E4A] p-4 sm:p-5 mb-5"
+          className="w-full max-w-[300px] sm:max-w-[320px] rounded-[28px] bg-[#EEF2F9] dark:bg-[#0C1424] border border-[#E2E8F0] dark:border-[#1E2E4A] p-3 sm:p-3.5 mb-3.5"
           role="group"
           aria-label="Dial keypad"
         >
-          <div className="grid grid-cols-3 gap-3 sm:gap-3.5 place-items-center">
+          <div className="grid grid-cols-3 gap-2 sm:gap-2.5 place-items-center">
             {KEYPAD_KEYS.map((key) => {
               const hasSpeedDial = Boolean(speedDial[key.digit]);
               return (
@@ -622,13 +715,13 @@ export function DialerView({
                       ? `Hold for Speed Dial #${key.digit}`
                       : undefined
                   }
-                  className="w-[74px] h-[74px] sm:w-[78px] sm:h-[78px] rounded-full bg-white dark:bg-[#142038] hover:bg-[#F8FAFC] dark:hover:bg-[#1A2A48] active:scale-[0.94] transition-all shadow-xs flex flex-col items-center justify-center select-none touch-manipulation"
+                  className="w-[58px] h-[58px] sm:w-[64px] sm:h-[64px] rounded-full bg-white dark:bg-[#142038] hover:bg-[#F8FAFC] dark:hover:bg-[#1A2A48] active:scale-[0.94] transition-all shadow-xs flex flex-col items-center justify-center select-none touch-manipulation"
                 >
-                  <span className="text-[28px] font-bold leading-none text-[#0F172A] dark:text-[#F8FAFC]">
+                  <span className="text-[23px] sm:text-[25px] font-bold leading-none text-[#0F172A] dark:text-[#F8FAFC]">
                     {key.digit}
                   </span>
                   {key.sub && (
-                    <span className="text-[10px] font-semibold tracking-[0.14em] text-[#64748B] dark:text-[#94A3B8] mt-1">
+                    <span className="text-[9px] font-semibold tracking-[0.12em] text-[#64748B] dark:text-[#94A3B8] mt-0.5">
                       {key.sub}
                     </span>
                   )}

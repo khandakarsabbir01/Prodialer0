@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Clock,
-  Code2,
   Grid3x3,
   MessageSquare,
   Moon,
@@ -59,18 +58,23 @@ import { HistoryView } from './components/HistoryView';
 import { SmsView } from './components/SmsView';
 import { SipView } from './components/SipView';
 import { SettingsView } from './components/SettingsView';
-import { BlueprintView } from './components/BlueprintView';
 import { ActiveCallOverlay } from './components/ActiveCallOverlay';
 import { AppLockScreen } from './components/AppLockScreen';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { PermissionGateModal } from './components/PermissionGateModal';
 import { useAppUpdate } from './hooks/useAppUpdate';
 import {
+  detectDefaultCountryFromLocale,
+  findCountryByIso,
+  phonesMatchExact,
+} from './data/countryCodes';
+import {
   isNativeAndroid,
   nativeAddDeviceContact,
   nativeCheckSipServer,
   nativeGetDeviceCallLog,
   nativeGetDeviceContacts,
+  nativeGetDeviceCountryIso,
   nativeGetDeviceInfo,
   nativeGetDefaultRingtoneInfo,
   nativeGetLaunchNumber,
@@ -87,11 +91,13 @@ import {
   nativePlaceCall,
   nativePlaceSipCall,
   nativePlayRingtone,
+  nativeRegisterSipAccounts,
   nativeRejectCall,
   nativeRequestBatteryOptimization,
   nativeRequestPermissions,
   nativeSendDtmf,
   nativeSendSms,
+  nativeSetCallBluetooth,
   nativeSetCallHold,
   nativeSetCallMuted,
   nativeSetCallSpeaker,
@@ -99,6 +105,7 @@ import {
   nativeStopRingtone,
   nativeUpdateSipStatusNotification,
   subscribeNativeCallState,
+  subscribeSipRegistrationState,
   type NativeCallStateEvent,
   type NativeDeviceInfo,
   type NativePermissionStatus,
@@ -227,12 +234,12 @@ export default function App() {
     []
   );
 
-  // Persist to localStorage
+  // Persist to localStorage (keep ALL call logs in memory; cap only the localStorage cache copy on native Android so quota never breaks settings/SIP)
   useEffect(() => {
     try {
       const payload: PersistedState = {
         contacts,
-        callHistory,
+        callHistory: isNativeAndroid() ? callHistory.slice(0, 300) : callHistory,
         sipAccounts,
         routingRules,
         smsThreads,
@@ -246,6 +253,86 @@ export default function App() {
       // Ignore quota errors
     }
   }, [contacts, callHistory, sipAccounts, routingRules, smsThreads, blockedNumbers, speedDial, emergencyContacts, settings]);
+
+  // Auto-detect device/SIM country code automatically on launch
+  useEffect(() => {
+    let cancelled = false;
+    const detectCountry = async () => {
+      if (isNativeAndroid()) {
+        const iso = await nativeGetDeviceCountryIso();
+        const found = findCountryByIso(iso);
+        if (found && !cancelled) {
+          setSettings((prev) =>
+            prev.callingCountryCode === found.code
+              ? prev
+              : {
+                  ...prev,
+                  callingCountryCode: found.code,
+                  callingCountryName: found.name,
+                }
+          );
+          return;
+        }
+      }
+      const fallback = detectDefaultCountryFromLocale();
+      if (!cancelled && fallback) {
+        setSettings((prev) =>
+          prev.callingCountryCode
+            ? prev
+            : {
+                ...prev,
+                callingCountryCode: fallback.code,
+                callingCountryName: fallback.name,
+              }
+        );
+      }
+    };
+    void detectCountry();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Register enabled SIP accounts with the built-in Android SIP/RTP VoIP engine
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    const payload = sipAccounts.map((acc) => ({
+      id: acc.id,
+      name: acc.name,
+      shortLabel: acc.shortLabel,
+      host: acc.serverProxy || acc.domain,
+      domain: acc.domain || acc.serverProxy,
+      port: acc.port || 5060,
+      transport: acc.transport || 'UDP',
+      username: acc.username,
+      authUsername: acc.authUsername || acc.username,
+      password: acc.password,
+      enabled: acc.enabled,
+      callMode: acc.callMode || 'both',
+    }));
+    void nativeRegisterSipAccounts(payload);
+  }, [sipAccounts]);
+
+  // Receive live RFC 3261 SIP REGISTER results from ProDialerSipEngine
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    return subscribeSipRegistrationState((ev) => {
+      setSipAccounts((prev) =>
+        prev.map((acc) =>
+          acc.id === ev.accountId
+            ? {
+                ...acc,
+                status: ev.status,
+                latencyMs: ev.latencyMs ?? acc.latencyMs ?? null,
+                lastError: ev.status === 'registered' ? null : ev.error ?? 'Registration failed',
+                lastRegisteredAt:
+                  ev.status === 'registered' ? new Date().toISOString() : acc.lastRegisteredAt,
+              }
+            : acc
+        )
+      );
+    });
+  }, []);
 
   // Sync Tailwind dark class, accent colour theme, and OLED pure black mode
   useEffect(() => {
@@ -283,8 +370,7 @@ export default function App() {
         tabParam === 'history' ||
         tabParam === 'sip' ||
         tabParam === 'settings' ||
-        tabParam === 'sms' ||
-        tabParam === 'blueprint'
+        tabParam === 'sms'
       ) {
         setActiveView(tabParam);
       }
@@ -626,18 +712,32 @@ export default function App() {
           }
         }
 
-        // On Android APK, try handing off to a real third-party SIP/VoIP app first.
-        // Never show a fake connected call timer on Android when no SIP app/engine exists.
+        // On Android APK, place call DIRECTLY via ProDialer's built-in SIP/RTP engine!
         if (isNativeAndroid()) {
           const activeSip = sipAccounts.find((s) => s.id === finalAccount.id) ?? sipAcc;
-          void nativePlaceSipCall(clean, activeSip.domain).then((res) => {
+          void nativePlaceSipCall({
+            accountId: activeSip.id,
+            name: activeSip.name,
+            shortLabel: activeSip.shortLabel,
+            number: clean,
+            host: activeSip.serverProxy || activeSip.domain,
+            domain: activeSip.domain || activeSip.serverProxy,
+            port: activeSip.port || 5060,
+            transport: activeSip.transport || 'UDP',
+            username: activeSip.username,
+            authUsername: activeSip.authUsername || activeSip.username,
+            password: activeSip.password,
+            callMode: activeSip.callMode || 'both',
+          }).then((res) => {
             if (res.launched) {
               pushToast(
                 settings.language === 'bn'
-                  ? `${activeSip.name} কলটি ইনস্টল থাকা SIP অ্যাপে খোলা হচ্ছে...`
-                  : `Opening SIP call via installed SIP app...`,
+                  ? `${activeSip.name} দিয়ে ${clean} নম্বরে কল যাচ্ছে...`
+                  : `Calling ${clean} via ${activeSip.name}...`,
                 'info'
               );
+            } else if (res.error) {
+              pushToast(res.error, 'error');
             } else {
               setSipUnavailablePrompt({
                 number: clean,
@@ -743,19 +843,23 @@ export default function App() {
     ]
   );
 
-  // Sync real Android Telecom calls (via ProDialerInCallService) into ActiveCallOverlay
+  // Sync real Android Telecom & built-in SIP calls into ActiveCallOverlay
   useEffect(() => {
     if (!isNativeAndroid()) return;
     const applyNativeEvent = (ev: NativeCallStateEvent) => {
       if (!ev || !ev.active || ev.phase === 'ended') {
+        if (ev?.error) {
+          pushToast(ev.error, 'error');
+        }
         setActiveCall((prev) => (prev?.isNativeCall ? null : prev));
         return;
       }
       const num = ev.number?.trim() || '';
       const matched = num
-        ? contactsRef.current.find((c) => normalizePhone(c.phone) === normalizePhone(num))
+        ? contactsRef.current.find((c) => phonesMatchExact(c.phone, num))
         : undefined;
       const callerName = matched?.name || ev.displayName?.trim() || (num ? 'Unknown Number' : 'Phone Call');
+      const kind = ev.accountKind === 'sip' ? 'sip' : 'sim';
       setActiveCall((prev) => ({
         id: ev.callId || prev?.id || generateId('nat'),
         direction: ev.direction === 'outgoing' ? 'outgoing' : 'incoming',
@@ -766,15 +870,16 @@ export default function App() {
         callerName,
         phoneNumber: num || prev?.phoneNumber || 'Private Number',
         contactId: matched?.id,
-        accountId: 'sim-1',
-        accountLabel: 'SIM Call',
-        accountKind: 'sim',
+        accountId: ev.accountId || (kind === 'sip' ? 'sip-1' : 'sim-1'),
+        accountLabel: ev.accountLabel || (kind === 'sip' ? 'SIP Call' : 'SIM Call'),
+        accountKind: kind,
         ringStartedAt: ev.ringStartedAt || prev?.ringStartedAt || Date.now(),
         startedAt: ev.startedAt && ev.startedAt > 0 ? ev.startedAt : ev.phase === 'active' ? prev?.startedAt || Date.now() : null,
         muted: Boolean(ev.muted),
         speaker: Boolean(ev.speaker),
         hold: Boolean(ev.hold),
-        bluetooth: prev?.bluetooth ?? false,
+        bluetooth: Boolean(ev.bluetooth),
+        bluetoothAvailable: Boolean(ev.bluetoothAvailable),
         recording: false,
         isNativeCall: true,
       }));
@@ -1476,18 +1581,6 @@ export default function App() {
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={() => setActiveView('blueprint')}
-                className={`w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-medium transition-colors whitespace-nowrap ${
-                  activeView === 'blueprint'
-                    ? 'bg-[var(--pd-accent)] text-white'
-                    : 'text-[#52647D] dark:text-[#94A3B8] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] hover:text-[#0B1526] dark:hover:text-white'
-                }`}
-              >
-                <Code2 className="w-5 h-5" />
-                <span>{t.tabs.blueprint}</span>
-              </button>
             </div>
           </nav>
         </div>
@@ -1553,14 +1646,6 @@ export default function App() {
             className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white"
           >
             <MessageSquare className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveView('blueprint')}
-            aria-label="Open Android blueprint"
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white"
-          >
-            <Code2 className="w-5 h-5" />
           </button>
           <button
             type="button"
@@ -1653,6 +1738,7 @@ export default function App() {
             onOpenSms={handleOpenSms}
             onQuickAddContact={handleQuickAddContact}
             onOpenSipSettings={() => setActiveView('settings')}
+            onNotify={pushToast}
           />
         )}
 
@@ -1770,7 +1856,7 @@ export default function App() {
             onImportBackup={handleImportBackup}
             onResetAllData={handleResetAllData}
             onLockNow={() => setIsLocked(true)}
-            onOpenBlueprint={() => setActiveView('blueprint')}
+            onOpenBlueprint={() => setActiveView('settings')}
             onOpenSip={() => setActiveView('sip')}
             updateAvailable={appUpdate.updateAvailable}
             checkingUpdates={appUpdate.checking}
@@ -1823,10 +1909,6 @@ export default function App() {
               }
             }}
           />
-        )}
-
-        {activeView === 'blueprint' && (
-          <BlueprintView t={t} lang={settings.language} />
         )}
       </main>
 
@@ -1901,9 +1983,23 @@ export default function App() {
             }
             setActiveCall((p) => (p ? { ...p, hold: !p.hold } : null));
           }}
-          onToggleBluetooth={() =>
-            setActiveCall((p) => (p ? { ...p, bluetooth: !p.bluetooth } : null))
-          }
+          onToggleBluetooth={() => {
+            if (activeCall.isNativeCall) {
+              const next = !activeCall.bluetooth;
+              void nativeSetCallBluetooth(next).then((res) => {
+                if (next && !res.ok) {
+                  pushToast(
+                    settings.language === 'bn'
+                      ? 'কোনো ব্লুটুথ হেডসেট কানেক্ট পাওয়া যায়নি।'
+                      : 'No connected Bluetooth headset found.',
+                    'warning'
+                  );
+                }
+              });
+              return;
+            }
+            setActiveCall((p) => (p ? { ...p, bluetooth: !p.bluetooth } : null));
+          }}
           onToggleRecording={() =>
             setActiveCall((p) => (p ? { ...p, recording: !p.recording } : null))
           }

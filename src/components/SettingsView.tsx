@@ -390,7 +390,28 @@ export function SettingsView({
           {t.settings.calling}
         </h2>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pb-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pb-2">
+          <div>
+            <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
+              Default SIM for Calls
+            </label>
+            <select
+              value={settings.defaultSimId}
+              onChange={(e) =>
+                onUpdateSettings({
+                  defaultSimId: e.target.value as 'sim-1' | 'sim-2' | 'ask',
+                })
+              }
+              className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm text-[#0B1526] dark:text-[#F1F5F9]"
+            >
+              <option value="ask">No default · Ask every time</option>
+              {simAccounts.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.label} · {s.carrier}
+                </option>
+              ))}
+            </select>
+          </div>
           <div>
             <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
               Default Calling Account
@@ -414,7 +435,7 @@ export function SettingsView({
           </div>
           <div>
             <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
-              Calling Country
+              Calling Country (Auto)
             </label>
             <select
               value={settings.callingCountryCode}
@@ -428,8 +449,8 @@ export function SettingsView({
               className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm text-[#0B1526] dark:text-[#F1F5F9]"
             >
               {COUNTRY_CODES.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.name} ({c.code})
+                <option key={`${c.iso}-${c.code}`} value={c.code}>
+                  {c.flag} {c.name} ({c.code})
                 </option>
               ))}
             </select>
@@ -1034,14 +1055,6 @@ export function SettingsView({
               </p>
             </div>
           </div>
-
-          <button
-            type="button"
-            onClick={onOpenBlueprint}
-            className="text-xs font-semibold text-[var(--pd-accent)] hover:underline whitespace-nowrap"
-          >
-            Android Code →
-          </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-[#D8E2EE] dark:border-[#1E2E4A]">

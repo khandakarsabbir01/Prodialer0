@@ -179,7 +179,7 @@ export function ActiveCallOverlay({
               />
               <CallControlButton
                 active={call.bluetooth}
-                label="Bluetooth"
+                label={call.bluetooth ? 'BT On' : call.bluetoothAvailable ? 'BT Ready' : 'Bluetooth'}
                 onClick={onToggleBluetooth}
                 icon={<Bluetooth className="w-5 h-5" />}
               />

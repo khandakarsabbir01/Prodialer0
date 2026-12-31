@@ -96,21 +96,7 @@ export function triggerHaptic(durationMs = 16): void {
   }
 }
 
-export interface CountryDialCode {
-  code: string;
-  name: string;
-}
-
-export const COUNTRY_CODES: CountryDialCode[] = [
-  { code: '+880', name: 'Bangladesh' },
-  { code: '+1', name: 'United States' },
-  { code: '+44', name: 'United Kingdom' },
-  { code: '+91', name: 'India' },
-  { code: '+971', name: 'United Arab Emirates' },
-  { code: '+966', name: 'Saudi Arabia' },
-  { code: '+60', name: 'Malaysia' },
-  { code: '+65', name: 'Singapore' },
-];
+export { COUNTRY_CODES, type CountryDialCode } from '../data/countryCodes';
 
 export function exportContactsAsVcf(
   contacts: { name: string; phone: string; email?: string; company?: string }[]

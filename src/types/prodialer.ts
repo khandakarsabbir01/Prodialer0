@@ -159,6 +159,7 @@ export interface ActiveCall {
   speaker: boolean;
   hold: boolean;
   bluetooth: boolean;
+  bluetoothAvailable?: boolean;
   recording: boolean;
   isNativeCall?: boolean;
 }
