@@ -5,6 +5,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.Person;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
@@ -30,9 +31,10 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class ProDialerInCallService extends InCallService {
 
-    public static final String CHANNEL_ID = "prodialer_call_ui_v2";
+    public static final String CHANNEL_ID = "prodialer_call_ui_v3";
     public static final int CALL_NOTIFICATION_ID = 2001;
     public static final String EXTRA_FROM_INCALL = "prodialer_from_incall";
+    private static final String ACTION_SHOW_CALL_UI = "com.prodialer.SHOW_INCOMING_CALL";
 
     public static final String ACTION_ANSWER = "com.prodialer.CALL_ACTION_ANSWER";
     public static final String ACTION_DECLINE = "com.prodialer.CALL_ACTION_DECLINE";
@@ -414,7 +416,13 @@ public class ProDialerInCallService extends InCallService {
             ));
             return;
         }
+        if (newState == Call.STATE_RINGING) {
+            MainActivity.wakeForIncomingCall(this);
+        }
         updateNotificationAndEmit(call, newState);
+        if (newState == Call.STATE_RINGING) {
+            tryLaunchInCallActivity();
+        }
     }
 
     private String detectDirection(Call call, int state) {
@@ -550,24 +558,58 @@ public class ProDialerInCallService extends InCallService {
         return null;
     }
 
-    private void tryLaunchInCallActivity() {
+    private Intent buildCallUiIntent() {
+        Intent intent = new Intent(this, MainActivity.class);
+        intent.setAction(ACTION_SHOW_CALL_UI);
+        intent.putExtra(EXTRA_FROM_INCALL, true);
+        intent.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK |
+            Intent.FLAG_ACTIVITY_SINGLE_TOP |
+            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT |
+            Intent.FLAG_ACTIVITY_CLEAR_TOP
+        );
+        return intent;
+    }
+
+    private void launchCallUiOnce() {
         try {
             MainActivity.wakeForIncomingCall(this);
-            Intent intent = new Intent(this, MainActivity.class);
-            intent.putExtra(EXTRA_FROM_INCALL, true);
-            intent.addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK |
-                Intent.FLAG_ACTIVITY_SINGLE_TOP |
-                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-            );
+            Intent intent = buildCallUiIntent();
             Bundle opts = buildBackgroundActivityOptions();
             if (opts != null) {
                 startActivity(intent, opts);
             } else {
                 startActivity(intent);
             }
+            return;
         } catch (Exception ignored) {
         }
+        try {
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                piFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            Bundle opts = buildBackgroundActivityOptions();
+            PendingIntent pi = (opts != null)
+                ? PendingIntent.getActivity(this, 3001, buildCallUiIntent(), piFlags, opts)
+                : PendingIntent.getActivity(this, 3001, buildCallUiIntent(), piFlags);
+            if (opts != null && Build.VERSION.SDK_INT >= 34) {
+                pi.send(this, 0, null, null, null, null, opts);
+            } else {
+                pi.send();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void tryLaunchInCallActivity() {
+        launchCallUiOnce();
+        mainHandler.postDelayed(() -> {
+            Call c = primaryCall;
+            if (c != null && getCallStateSafe(c) == Call.STATE_RINGING) {
+                launchCallUiOnce();
+            }
+        }, 250L);
     }
 
     private void ensureCallChannel() {
@@ -575,6 +617,11 @@ public class ProDialerInCallService extends InCallService {
         try {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
+            try {
+                nm.deleteNotificationChannel("prodialer_call_ui_v1");
+                nm.deleteNotificationChannel("prodialer_call_ui_v2");
+            } catch (Exception ignored) {
+            }
             NotificationChannel existing = nm.getNotificationChannel(CHANNEL_ID);
             if (existing != null) return;
             NotificationChannel channel = new NotificationChannel(
@@ -586,6 +633,7 @@ public class ProDialerInCallService extends InCallService {
             // System Telecom handles ringtone audio so keep channel silent to avoid double-ringing.
             channel.setSound(null, null);
             channel.enableVibration(true);
+            channel.setVibrationPattern(new long[]{0L, 450L, 350L, 450L});
             channel.enableLights(true);
             channel.setBypassDnd(true);
             channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
@@ -616,55 +664,91 @@ public class ProDialerInCallService extends InCallService {
             }
 
             int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            int fullPiFlags = isRinging ? PendingIntent.FLAG_CANCEL_CURRENT : PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 piFlags |= PendingIntent.FLAG_IMMUTABLE;
+                fullPiFlags |= PendingIntent.FLAG_IMMUTABLE;
             }
 
-            Intent fullIntent = new Intent(this, MainActivity.class);
-            fullIntent.putExtra(EXTRA_FROM_INCALL, true);
-            fullIntent.addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK |
-                Intent.FLAG_ACTIVITY_SINGLE_TOP |
-                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-            );
             Bundle opts = buildBackgroundActivityOptions();
+            Intent fullIntent = buildCallUiIntent();
             PendingIntent fullPi = (opts != null)
-                ? PendingIntent.getActivity(this, 3001, fullIntent, piFlags, opts)
-                : PendingIntent.getActivity(this, 3001, fullIntent, piFlags);
+                ? PendingIntent.getActivity(this, isRinging ? 3011 : 3001, fullIntent, fullPiFlags, opts)
+                : PendingIntent.getActivity(this, isRinging ? 3011 : 3001, fullIntent, fullPiFlags);
 
-            NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.sym_call_incoming)
-                .setColor(Color.parseColor("#2563EB"))
-                .setContentTitle(title)
-                .setContentText(subtitle)
-                .setTicker(title)
-                .setCategory(NotificationCompat.CATEGORY_CALL)
-                .setPriority(NotificationCompat.PRIORITY_MAX)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setOngoing(true)
-                .setOnlyAlertOnce(!isRinging)
-                .setContentIntent(fullPi)
-                .setFullScreenIntent(fullPi, isRinging);
-
+            PendingIntent declinePi = null;
+            PendingIntent answerPi = null;
+            PendingIntent hangupPi = null;
             if (isRinging) {
                 Intent declineIntent = new Intent(this, ProDialerCallActionReceiver.class);
                 declineIntent.setAction(ACTION_DECLINE);
-                PendingIntent declinePi = PendingIntent.getBroadcast(this, 3002, declineIntent, piFlags);
+                declinePi = PendingIntent.getBroadcast(this, 3002, declineIntent, piFlags);
 
                 Intent answerIntent = new Intent(this, ProDialerCallActionReceiver.class);
                 answerIntent.setAction(ACTION_ANSWER);
-                PendingIntent answerPi = PendingIntent.getBroadcast(this, 3003, answerIntent, piFlags);
-
-                builder.addAction(0, "Decline", declinePi);
-                builder.addAction(0, "Answer", answerPi);
+                answerPi = PendingIntent.getBroadcast(this, 3003, answerIntent, piFlags);
             } else {
                 Intent hangupIntent = new Intent(this, ProDialerCallActionReceiver.class);
                 hangupIntent.setAction(ACTION_HANGUP);
-                PendingIntent hangupPi = PendingIntent.getBroadcast(this, 3004, hangupIntent, piFlags);
-                builder.addAction(0, "Hang Up", hangupPi);
+                hangupPi = PendingIntent.getBroadcast(this, 3004, hangupIntent, piFlags);
             }
 
-            nm.notify(CALL_NOTIFICATION_ID, builder.build());
+            Notification notification = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    Person caller = new Person.Builder()
+                        .setName(title)
+                        .setImportant(true)
+                        .build();
+                    Notification.Style callStyle = isRinging
+                        ? Notification.CallStyle.forIncomingCall(caller, declinePi, answerPi)
+                        : Notification.CallStyle.forOngoingCall(caller, hangupPi);
+                    Notification.Builder nb = new Notification.Builder(this, CHANNEL_ID)
+                        .setSmallIcon(android.R.drawable.sym_call_incoming)
+                        .setColor(Color.parseColor("#2563EB"))
+                        .setContentTitle(title)
+                        .setContentText(subtitle)
+                        .setTicker(title)
+                        .setCategory(Notification.CATEGORY_CALL)
+                        .setVisibility(Notification.VISIBILITY_PUBLIC)
+                        .setOngoing(true)
+                        .setOnlyAlertOnce(!isRinging)
+                        .setContentIntent(fullPi)
+                        .setFullScreenIntent(fullPi, isRinging)
+                        .setStyle(callStyle);
+                    notification = nb.build();
+                } catch (Exception ignored) {
+                    notification = null;
+                }
+            }
+
+            if (notification == null) {
+                NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.sym_call_incoming)
+                    .setColor(Color.parseColor("#2563EB"))
+                    .setContentTitle(title)
+                    .setContentText(subtitle)
+                    .setTicker(title)
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(!isRinging)
+                    .setContentIntent(fullPi)
+                    .setFullScreenIntent(fullPi, isRinging);
+                if (isRinging) {
+                    builder.addAction(0, "Decline", declinePi);
+                    builder.addAction(0, "Answer", answerPi);
+                } else {
+                    builder.addAction(0, "Hang Up", hangupPi);
+                }
+                notification = builder.build();
+            }
+
+            if (isRinging) {
+                notification.flags |= Notification.FLAG_INSISTENT;
+            }
+            nm.notify(CALL_NOTIFICATION_ID, notification);
         } catch (Exception ignored) {
         }
     }

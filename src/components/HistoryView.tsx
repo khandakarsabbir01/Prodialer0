@@ -12,7 +12,6 @@ import {
   RefreshCw,
   Search,
   Send,
-  SlidersHorizontal,
   Trash2,
   UserPlus,
   Wifi,
@@ -29,9 +28,6 @@ import {
   normalizePhone,
 } from '../utils/format';
 import { isNativeAndroid, nativeOpenExternalApp } from '../utils/nativeBridge';
-
-type DateFilter = 'any' | 'today' | 'yesterday' | '7d' | '30d';
-type LengthFilter = 'any' | 'zero' | 'short' | 'medium' | 'long';
 
 const AVATAR_PALETTE = [
   'bg-rose-500',
@@ -87,8 +83,6 @@ export function HistoryView({
   onOpenSipSettings,
 }: HistoryViewProps) {
   const [typeFilter, setTypeFilter] = useState<'all' | CallType>('all');
-  const [dateFilter, setDateFilter] = useState<DateFilter>('any');
-  const [lengthFilter, setLengthFilter] = useState<LengthFilter>('any');
   const [search, setSearch] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -144,38 +138,15 @@ export function HistoryView({
   // Reset visible window whenever filters/search change
   useEffect(() => {
     setVisibleCount(60);
-  }, [typeFilter, dateFilter, lengthFilter, search]);
+  }, [typeFilter, search]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const digits = normalizePhone(q);
-    const now = new Date();
-    const nowMs = now.getTime();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const startOfYesterday = startOfToday - 86400_000;
-    const weekAgo = nowMs - 7 * 86400_000;
-    const monthAgo = nowMs - 30 * 86400_000;
 
     return callHistory.filter((rec) => {
       if (!rec) return false;
       if (typeFilter !== 'all' && rec.type !== typeFilter) return false;
-
-      if (dateFilter !== 'any') {
-        const ts = new Date(rec.timestamp).getTime();
-        if (dateFilter === 'today' && ts < startOfToday) return false;
-        if (dateFilter === 'yesterday' && (ts < startOfYesterday || ts >= startOfToday)) return false;
-        if (dateFilter === '7d' && ts < weekAgo) return false;
-        if (dateFilter === '30d' && ts < monthAgo) return false;
-      }
-
-      if (lengthFilter !== 'any') {
-        const dur = rec.durationSec || 0;
-        if (lengthFilter === 'zero' && dur > 0) return false;
-        if (lengthFilter === 'short' && (dur === 0 || dur >= 60)) return false;
-        if (lengthFilter === 'medium' && (dur < 60 || dur > 300)) return false;
-        if (lengthFilter === 'long' && dur <= 300) return false;
-      }
-
       if (!q) return true;
       return (
         (rec.callerName || '').toLowerCase().includes(q) ||
@@ -184,7 +155,7 @@ export function HistoryView({
         (digits.length > 0 && normalizePhone(rec.phoneNumber || '').includes(digits))
       );
     });
-  }, [callHistory, typeFilter, dateFilter, lengthFilter, search]);
+  }, [callHistory, typeFilter, search]);
 
   const visibleItems = useMemo(
     () => filtered.slice(0, visibleCount),
@@ -332,41 +303,6 @@ export function HistoryView({
             </button>
           );
         })}
-      </div>
-
-      {/* Compact Date & Length Filter Chips */}
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="inline-flex items-center gap-1.5 px-3.5 h-9 rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
-          <SlidersHorizontal className="w-3.5 h-3.5 text-[#64748B]" />
-          <select
-            value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value as DateFilter)}
-            aria-label="Filter by date"
-            className="bg-transparent focus:outline-none cursor-pointer"
-          >
-            <option value="any" className="text-[#0B1526]">Date: Any date</option>
-            <option value="today" className="text-[#0B1526]">Date: Today</option>
-            <option value="yesterday" className="text-[#0B1526]">Date: Yesterday</option>
-            <option value="7d" className="text-[#0B1526]">Date: Last 7 days</option>
-            <option value="30d" className="text-[#0B1526]">Date: Last 30 days</option>
-          </select>
-        </label>
-
-        <label className="inline-flex items-center gap-1.5 px-3.5 h-9 rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
-          <SlidersHorizontal className="w-3.5 h-3.5 text-[#64748B]" />
-          <select
-            value={lengthFilter}
-            onChange={(e) => setLengthFilter(e.target.value as LengthFilter)}
-            aria-label="Filter by call length"
-            className="bg-transparent focus:outline-none cursor-pointer"
-          >
-            <option value="any" className="text-[#0B1526]">Length: Any length</option>
-            <option value="zero" className="text-[#0B1526]">Not connected (0s)</option>
-            <option value="short" className="text-[#0B1526]">Short (&lt; 1 min)</option>
-            <option value="medium" className="text-[#0B1526]">Medium (1–5 min)</option>
-            <option value="long" className="text-[#0B1526]">Long (&gt; 5 min)</option>
-          </select>
-        </label>
       </div>
 
       {/* Grouped Call Cards with Circular Quick-Action Buttons */}

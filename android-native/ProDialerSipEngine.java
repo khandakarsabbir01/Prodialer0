@@ -5,6 +5,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.Person;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
@@ -77,7 +78,8 @@ public class ProDialerSipEngine {
     public static final String ACTION_SIP_DECLINE = "com.prodialer.SIP_ACTION_DECLINE";
     public static final String ACTION_SIP_HANGUP = "com.prodialer.SIP_ACTION_HANGUP";
     private static final int SIP_CALL_NOTIFICATION_ID = 2002;
-    private static final String SIP_CALL_CHANNEL_ID = "prodialer_call_ui_v2";
+    private static final String SIP_CALL_CHANNEL_ID = "prodialer_call_ui_v3";
+    private static final String ACTION_SHOW_SIP_CALL_UI = "com.prodialer.SHOW_SIP_CALL";
 
     public static class SipAccountConfig {
         public final String id;
@@ -1088,6 +1090,11 @@ public class ProDialerSipEngine {
         try {
             NotificationManager nm = (NotificationManager) appContext.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
+            try {
+                nm.deleteNotificationChannel("prodialer_call_ui_v1");
+                nm.deleteNotificationChannel("prodialer_call_ui_v2");
+            } catch (Exception ignored) {
+            }
             if (nm.getNotificationChannel(SIP_CALL_CHANNEL_ID) != null) return;
             NotificationChannel ch = new NotificationChannel(
                 SIP_CALL_CHANNEL_ID,
@@ -1097,12 +1104,26 @@ public class ProDialerSipEngine {
             ch.setDescription("Full-screen incoming and active phone calls");
             ch.setSound(null, null);
             ch.enableVibration(true);
+            ch.setVibrationPattern(new long[]{0L, 450L, 350L, 450L});
             ch.enableLights(true);
             ch.setBypassDnd(true);
             ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             nm.createNotificationChannel(ch);
         } catch (Exception ignored) {
         }
+    }
+
+    private Intent buildSipCallUiIntent() {
+        Intent intent = new Intent(appContext, MainActivity.class);
+        intent.setAction(ACTION_SHOW_SIP_CALL_UI);
+        intent.putExtra(ProDialerInCallService.EXTRA_FROM_INCALL, true);
+        intent.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK |
+            Intent.FLAG_ACTIVITY_SINGLE_TOP |
+            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT |
+            Intent.FLAG_ACTIVITY_CLEAR_TOP
+        );
+        return intent;
     }
 
     private void postCallNotification(ActiveSipCall call) {
@@ -1125,50 +1146,90 @@ public class ProDialerSipEngine {
             }
 
             int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            int fullPiFlags = isRinging ? PendingIntent.FLAG_CANCEL_CURRENT : PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 piFlags |= PendingIntent.FLAG_IMMUTABLE;
+                fullPiFlags |= PendingIntent.FLAG_IMMUTABLE;
             }
 
-            Intent fullIntent = new Intent(appContext, MainActivity.class);
-            fullIntent.putExtra(ProDialerInCallService.EXTRA_FROM_INCALL, true);
-            fullIntent.addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK |
-                Intent.FLAG_ACTIVITY_SINGLE_TOP |
-                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-            );
             Bundle opts = buildBackgroundActivityOptions();
+            Intent fullIntent = buildSipCallUiIntent();
             PendingIntent fullPi = (opts != null)
-                ? PendingIntent.getActivity(appContext, 4001, fullIntent, piFlags, opts)
-                : PendingIntent.getActivity(appContext, 4001, fullIntent, piFlags);
+                ? PendingIntent.getActivity(appContext, isRinging ? 4011 : 4001, fullIntent, fullPiFlags, opts)
+                : PendingIntent.getActivity(appContext, isRinging ? 4011 : 4001, fullIntent, fullPiFlags);
 
-            NotificationCompat.Builder b = new NotificationCompat.Builder(appContext, SIP_CALL_CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.sym_call_incoming)
-                .setColor(Color.parseColor("#2563EB"))
-                .setContentTitle(title)
-                .setContentText(subtitle)
-                .setTicker(title)
-                .setCategory(NotificationCompat.CATEGORY_CALL)
-                .setPriority(NotificationCompat.PRIORITY_MAX)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setOngoing(true)
-                .setOnlyAlertOnce(!isRinging)
-                .setContentIntent(fullPi)
-                .setFullScreenIntent(fullPi, isRinging);
-
+            PendingIntent declinePi = null;
+            PendingIntent answerPi = null;
+            PendingIntent hangupPi = null;
             if (isRinging) {
                 Intent dec = new Intent(appContext, ProDialerCallActionReceiver.class);
                 dec.setAction(ACTION_SIP_DECLINE);
+                declinePi = PendingIntent.getBroadcast(appContext, 4002, dec, piFlags);
                 Intent ans = new Intent(appContext, ProDialerCallActionReceiver.class);
                 ans.setAction(ACTION_SIP_ANSWER);
-                b.addAction(0, "Decline", PendingIntent.getBroadcast(appContext, 4002, dec, piFlags));
-                b.addAction(0, "Answer", PendingIntent.getBroadcast(appContext, 4003, ans, piFlags));
+                answerPi = PendingIntent.getBroadcast(appContext, 4003, ans, piFlags);
             } else {
                 Intent hup = new Intent(appContext, ProDialerCallActionReceiver.class);
                 hup.setAction(ACTION_SIP_HANGUP);
-                b.addAction(0, "Hang Up", PendingIntent.getBroadcast(appContext, 4004, hup, piFlags));
+                hangupPi = PendingIntent.getBroadcast(appContext, 4004, hup, piFlags);
             }
 
-            nm.notify(SIP_CALL_NOTIFICATION_ID, b.build());
+            Notification notification = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    Person caller = new Person.Builder()
+                        .setName(title)
+                        .setImportant(true)
+                        .build();
+                    Notification.Style callStyle = isRinging
+                        ? Notification.CallStyle.forIncomingCall(caller, declinePi, answerPi)
+                        : Notification.CallStyle.forOngoingCall(caller, hangupPi);
+                    Notification.Builder nb = new Notification.Builder(appContext, SIP_CALL_CHANNEL_ID)
+                        .setSmallIcon(android.R.drawable.sym_call_incoming)
+                        .setColor(Color.parseColor("#2563EB"))
+                        .setContentTitle(title)
+                        .setContentText(subtitle)
+                        .setTicker(title)
+                        .setCategory(Notification.CATEGORY_CALL)
+                        .setVisibility(Notification.VISIBILITY_PUBLIC)
+                        .setOngoing(true)
+                        .setOnlyAlertOnce(!isRinging)
+                        .setContentIntent(fullPi)
+                        .setFullScreenIntent(fullPi, isRinging)
+                        .setStyle(callStyle);
+                    notification = nb.build();
+                } catch (Exception ignored) {
+                    notification = null;
+                }
+            }
+
+            if (notification == null) {
+                NotificationCompat.Builder b = new NotificationCompat.Builder(appContext, SIP_CALL_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.sym_call_incoming)
+                    .setColor(Color.parseColor("#2563EB"))
+                    .setContentTitle(title)
+                    .setContentText(subtitle)
+                    .setTicker(title)
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(!isRinging)
+                    .setContentIntent(fullPi)
+                    .setFullScreenIntent(fullPi, isRinging);
+                if (isRinging) {
+                    b.addAction(0, "Decline", declinePi);
+                    b.addAction(0, "Answer", answerPi);
+                } else {
+                    b.addAction(0, "Hang Up", hangupPi);
+                }
+                notification = b.build();
+            }
+
+            if (isRinging) {
+                notification.flags |= Notification.FLAG_INSISTENT;
+            }
+            nm.notify(SIP_CALL_NOTIFICATION_ID, notification);
         } catch (Exception ignored) {
         }
     }
@@ -1181,24 +1242,45 @@ public class ProDialerSipEngine {
         }
     }
 
-    private void tryBringActivityToFront() {
+    private void bringActivityToFrontOnce() {
         try {
             MainActivity.wakeForIncomingCall(appContext);
-            Intent open = new Intent(appContext, MainActivity.class);
-            open.putExtra(ProDialerInCallService.EXTRA_FROM_INCALL, true);
-            open.addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK |
-                Intent.FLAG_ACTIVITY_SINGLE_TOP |
-                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-            );
+            Intent open = buildSipCallUiIntent();
             Bundle opts = buildBackgroundActivityOptions();
             if (opts != null) {
                 appContext.startActivity(open, opts);
             } else {
                 appContext.startActivity(open);
             }
+            return;
         } catch (Exception ignored) {
         }
+        try {
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                piFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            Bundle opts = buildBackgroundActivityOptions();
+            PendingIntent pi = (opts != null)
+                ? PendingIntent.getActivity(appContext, 4011, buildSipCallUiIntent(), piFlags, opts)
+                : PendingIntent.getActivity(appContext, 4011, buildSipCallUiIntent(), piFlags);
+            if (opts != null && Build.VERSION.SDK_INT >= 34) {
+                pi.send(appContext, 0, null, null, null, null, opts);
+            } else {
+                pi.send();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void tryBringActivityToFront() {
+        bringActivityToFrontOnce();
+        mainHandler.postDelayed(() -> {
+            ActiveSipCall c = activeCall;
+            if (c != null && "ringing".equals(c.phase)) {
+                bringActivityToFrontOnce();
+            }
+        }, 250L);
     }
 
     private DatagramSocket allocateLocalRtpSocket() {
