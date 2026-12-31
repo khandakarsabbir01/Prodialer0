@@ -897,7 +897,9 @@ public class ProDialerSipEngine {
             if (failure == null || failure.isEmpty()) {
                 failure = "Remote SDP missing RTP (sdp=" + call.lastRemoteSdpLen
                     + "B, ip=" + (call.remoteRtpIp == null || call.remoteRtpIp.isEmpty() ? "none" : call.remoteRtpIp)
-                    + ", port=" + call.remoteRtpPort + ")";
+                    + ", port=" + call.remoteRtpPort
+                    + (call.lastSdpConnSnippet != null && !call.lastSdpConnSnippet.isEmpty() ? ", " + call.lastSdpConnSnippet : "")
+                    + ")";
             }
         } else if (eng != null && !speakerReady) {
             audioState = "speaker_error";
@@ -911,9 +913,15 @@ public class ProDialerSipEngine {
             if (activeMs >= 4000L || !active) {
                 audioState = "tx_only";
                 if (failure == null || failure.isEmpty()) {
-                    failure = call.algDetected
-                        ? "No incoming RTP (SIP ALG / NAT detected)"
-                        : "No incoming RTP (NAT / Firewall / UDP port blocked)";
+                    if (call.usedSdpIpFallback) {
+                        failure = "No incoming RTP (SDP IP fallback->" + call.remoteRtpIp
+                            + (call.lastSdpConnSnippet != null && !call.lastSdpConnSnippet.isEmpty() ? ", " + call.lastSdpConnSnippet : "")
+                            + ")";
+                    } else {
+                        failure = call.algDetected
+                            ? "No incoming RTP (SIP ALG / NAT detected)"
+                            : "No incoming RTP (NAT / Firewall / UDP port blocked)";
+                    }
                 }
             } else {
                 audioState = "connecting";
@@ -1342,7 +1350,7 @@ public class ProDialerSipEngine {
         int prevTimeout = 0;
         try {
             prevTimeout = sock.getSoTimeout();
-            sock.setSoTimeout(1000);
+            sock.setSoTimeout(1200);
         } catch (Exception ignored) {
         }
 
@@ -1365,7 +1373,18 @@ public class ProDialerSipEngine {
                 if (host.isEmpty()) continue;
 
                 try {
-                    InetAddress stunAddr = InetAddress.getByName(host);
+                    InetAddress stunAddr = null;
+                    InetAddress[] all = InetAddress.getAllByName(host);
+                    for (InetAddress a : all) {
+                        if (a instanceof Inet4Address) {
+                            stunAddr = a;
+                            break;
+                        }
+                    }
+                    if (stunAddr == null && all.length > 0) {
+                        stunAddr = all[0];
+                    }
+                    if (stunAddr == null) continue;
                     byte[] txId = new byte[12];
                     random.nextBytes(txId);
 
@@ -1386,7 +1405,7 @@ public class ProDialerSipEngine {
                     sock.send(new DatagramPacket(req, req.length, stunAddr, port));
 
                     byte[] respBuf = new byte[512];
-                    long deadline = System.currentTimeMillis() + 1000L;
+                    long deadline = System.currentTimeMillis() + 1200L;
                     while (System.currentTimeMillis() < deadline) {
                         DatagramPacket resp = new DatagramPacket(respBuf, respBuf.length);
                         sock.receive(resp);
@@ -1540,6 +1559,8 @@ public class ProDialerSipEngine {
         volatile long lastTxPackets = 0L;
         volatile long lastRxPackets = 0L;
         volatile int lastRemoteSdpLen = 0;
+        volatile String lastSdpConnSnippet = "";
+        volatile boolean usedSdpIpFallback = false;
         volatile boolean lastMicReady = true;
         volatile boolean lastSpeakerReady = true;
 
@@ -2466,6 +2487,51 @@ public class ProDialerSipEngine {
         }
     }
 
+    private static String sanitizeSdpIp(String raw) {
+        if (raw == null) return null;
+        String candidate = raw.trim();
+        int slash = candidate.indexOf('/');
+        if (slash > 0) candidate = candidate.substring(0, slash).trim();
+        int semi = candidate.indexOf(';');
+        if (semi > 0) candidate = candidate.substring(0, semi).trim();
+        if (candidate.toLowerCase(Locale.US).startsWith("::ffff:")) {
+            candidate = candidate.substring(7).trim();
+        }
+        if (candidate.isEmpty()
+            || "0.0.0.0".equals(candidate)
+            || "127.0.0.1".equals(candidate)
+            || "::".equals(candidate)
+            || "::1".equals(candidate)
+            || "localhost".equalsIgnoreCase(candidate)) {
+            return null;
+        }
+        return candidate;
+    }
+
+    private static String extractHostFromSipUri(String uri) {
+        if (uri == null || uri.isEmpty()) return null;
+        String s = uri.trim();
+        int at = s.indexOf('@');
+        if (at >= 0 && at + 1 < s.length()) {
+            s = s.substring(at + 1);
+        } else {
+            s = s.replaceFirst("(?i)^sips?:", "");
+        }
+        int semi = s.indexOf(';');
+        if (semi >= 0) s = s.substring(0, semi);
+        int q = s.indexOf('?');
+        if (q >= 0) s = s.substring(0, q);
+        int gt = s.indexOf('>');
+        if (gt >= 0) s = s.substring(0, gt);
+        if (s.startsWith("[")) {
+            int end = s.indexOf(']');
+            return end > 1 ? s.substring(1, end) : null;
+        }
+        int colon = s.indexOf(':');
+        if (colon > 0) s = s.substring(0, colon);
+        return sanitizeSdpIp(s);
+    }
+
     private static void applyRemoteSdp(ActiveSipCall call, String sdp) {
         if (call == null || sdp == null) return;
         call.lastRemoteSdpLen = sdp.length();
@@ -2474,7 +2540,8 @@ public class ProDialerSipEngine {
         String sessionIp = null;
         String mediaIp = null;
         String originIp = null;
-        boolean sawZeroConnIp = false;
+        String rtcpIp = null;
+        String connDebug = "";
         boolean inAudioSection = false;
         int port = 0;
         int chosenPt = -1;
@@ -2484,14 +2551,16 @@ public class ProDialerSipEngine {
         List<String> offeredPts = new ArrayList<>();
         Map<String, String> rtpmapNames = new HashMap<>();
 
-        Pattern audioPat = Pattern.compile("(?i)^m=audio\\s+(\\d+)\\s+\\S+\\s+(.+)$");
-        Pattern connPat = Pattern.compile("(?i)^c=IN\\s+IP4\\s+(\\S+)");
-        Pattern origPat = Pattern.compile("(?i)^o=.*\\sIN\\s+IP4\\s+(\\S+)");
+        Pattern audioPat = Pattern.compile("(?i)^m\\s*=\\s*audio\\s+(\\d+)\\s+\\S+\\s+(.+)$");
+        Pattern connPat = Pattern.compile("(?i)^c\\s*=\\s*\\S+\\s+IP[46]\\s+(\\S+)");
+        Pattern origPat = Pattern.compile("(?i)^o\\s*=.*\\sIP[46]\\s+(\\S+)");
+        Pattern rtcpPat = Pattern.compile("(?i)^a\\s*=\\s*rtcp:\\d+\\s+\\S+\\s+IP[46]\\s+(\\S+)");
 
-        String[] lines = sdp.split("\\r?\\n");
+        String[] lines = sdp.split("\\r?\\n|\\r");
         for (String raw : lines) {
             String line = raw.trim();
-            if (line.regionMatches(true, 0, "m=", 0, 2)) {
+            if (line.isEmpty()) continue;
+            if (line.length() >= 2 && (line.charAt(0) == 'm' || line.charAt(0) == 'M') && line.matches("(?i)^m\\s*=.*")) {
                 Matcher am = audioPat.matcher(line);
                 inAudioSection = am.matches();
                 if (inAudioSection) {
@@ -2510,25 +2579,34 @@ public class ProDialerSipEngine {
                         }
                     }
                 }
-            } else if (line.regionMatches(true, 0, "c=", 0, 2)) {
+            } else if (line.matches("(?i)^c\\s*=.*")) {
+                if (connDebug.isEmpty()) {
+                    connDebug = line.length() > 36 ? line.substring(0, 36) : line;
+                }
                 Matcher cm = connPat.matcher(line);
                 if (cm.find()) {
-                    String candidate = cm.group(1).trim();
-                    int slash = candidate.indexOf('/');
-                    if (slash > 0) candidate = candidate.substring(0, slash).trim();
-                    if ("0.0.0.0".equals(candidate)) {
-                        sawZeroConnIp = true;
-                    } else if (!candidate.isEmpty()) {
+                    String candidate = sanitizeSdpIp(cm.group(1));
+                    if (candidate != null) {
                         if (inAudioSection) mediaIp = candidate;
                         else sessionIp = candidate;
                     }
                 }
-            } else if (line.regionMatches(true, 0, "o=", 0, 2)) {
+            } else if (line.matches("(?i)^o\\s*=.*")) {
                 Matcher om = origPat.matcher(line);
                 if (om.find()) {
-                    String candidate = om.group(1).trim();
-                    if (!candidate.isEmpty() && !"0.0.0.0".equals(candidate) && !"127.0.0.1".equals(candidate)) {
+                    String candidate = sanitizeSdpIp(om.group(1));
+                    if (candidate != null) {
                         originIp = candidate;
+                    }
+                } else if (connDebug.isEmpty()) {
+                    connDebug = line.length() > 36 ? line.substring(0, 36) : line;
+                }
+            } else if (inAudioSection && line.matches("(?i)^a\\s*=\\s*rtcp:.*")) {
+                Matcher rm = rtcpPat.matcher(line);
+                if (rm.find()) {
+                    String candidate = sanitizeSdpIp(rm.group(1));
+                    if (candidate != null) {
+                        rtcpIp = candidate;
                     }
                 }
             } else if (line.equalsIgnoreCase("a=sendonly") || line.equalsIgnoreCase("a=recvonly") || line.equalsIgnoreCase("a=inactive") || line.equalsIgnoreCase("a=sendrecv")) {
@@ -2571,17 +2649,35 @@ public class ProDialerSipEngine {
             call.offeredCodecs = codecList.toString();
         }
 
-        String finalIp = mediaIp != null ? mediaIp : (sessionIp != null ? sessionIp : originIp);
-        // Some IPTSP SBCs send c=IN IP4 0.0.0.0 with a valid port expecting symmetric RTP to the signaling host
-        if ((finalIp == null || finalIp.isEmpty()) && sawZeroConnIp && port > 0 && call.session.serverAddr != null) {
-            finalIp = call.session.serverAddr.getHostAddress();
-            Log.w(TAG, "SDP had c=0.0.0.0; falling back to SIP server IP " + finalIp + " for symmetric RTP");
+        String finalIp = mediaIp != null ? mediaIp
+            : (sessionIp != null ? sessionIp
+            : (rtcpIp != null ? rtcpIp : originIp));
+
+        boolean usedFallback = false;
+        if ((finalIp == null || finalIp.isEmpty()) && port > 0) {
+            if (call.remoteRtpIp != null && !call.remoteRtpIp.isEmpty()) {
+                finalIp = call.remoteRtpIp;
+            } else {
+                // IPTSP omitted c=, sent 0.0.0.0/127.0.0.1/IPv6, or used a non-standard header:
+                // fall back to signaling server/contact IP and let symmetric RTP lock onto the real sender
+                String srvIp = (call.session.serverAddr != null) ? sanitizeSdpIp(call.session.serverAddr.getHostAddress()) : null;
+                if (srvIp == null) srvIp = extractHostFromSipUri(call.contactTarget);
+                if (srvIp == null) srvIp = sanitizeSdpIp(call.session.config.host);
+                if (srvIp != null) {
+                    finalIp = srvIp;
+                    usedFallback = true;
+                    Log.w(TAG, "SDP missing usable IP (" + connDebug + "); falling back to SIP host " + finalIp + ":" + port);
+                }
+            }
         }
+        call.lastSdpConnSnippet = connDebug.isEmpty() ? "no_c_line" : connDebug;
+        call.usedSdpIpFallback = usedFallback;
         if (finalIp != null && !finalIp.isEmpty()) call.remoteRtpIp = finalIp;
         if (port > 0) call.remoteRtpPort = port;
         call.remoteMediaDirection = mediaDir != null ? mediaDir : sessionDir;
 
         Log.d(TAG, "Parsed remote SDP (" + sdp.length() + "B): ip=" + call.remoteRtpIp
+            + " (fallback=" + usedFallback + ", " + call.lastSdpConnSnippet + ")"
             + " port=" + call.remoteRtpPort + " dir=" + call.remoteMediaDirection + " codecs=[" + call.offeredCodecs + "]");
 
         if (!offeredPts.isEmpty() && port > 0) {
