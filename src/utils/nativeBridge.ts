@@ -155,7 +155,9 @@ interface NativePluginApi {
   addListener?: (
     eventName: 'nativeCallState' | 'sipRegistrationState',
     listenerFunc: (event: any) => void
-  ) => Promise<{ remove: () => Promise<void> }>;
+  ) =>
+    | { remove: () => Promise<void> | void }
+    | Promise<{ remove: () => Promise<void> | void }>;
 }
 
 export interface NativeCallStateEvent {
@@ -695,56 +697,65 @@ export async function nativeSendDtmf(digit: string): Promise<boolean> {
   }
 }
 
-export function subscribeNativeCallState(
-  cb: (event: NativeCallStateEvent) => void
+type RemovableHandle = { remove?: () => Promise<void> | void };
+
+function subscribePluginEvent<T>(
+  eventName: 'nativeCallState' | 'sipRegistrationState',
+  cb: (event: T) => void
 ): () => void {
   const plugin = getNativePlugin();
   if (!plugin?.addListener) return () => {};
   let removed = false;
-  let handle: { remove: () => Promise<void> } | null = null;
-  void plugin
-    .addListener('nativeCallState', (event: NativeCallStateEvent) => {
-      if (!removed) cb(event);
-    })
-    .then((h) => {
-      if (removed) {
-        void h.remove();
-      } else {
-        handle = h;
+  let handle: RemovableHandle | null = null;
+
+  const safeRemove = (h: RemovableHandle | null) => {
+    if (!h?.remove) return;
+    try {
+      const res = h.remove();
+      if (res && typeof (res as Promise<void>).catch === 'function') {
+        (res as Promise<void>).catch(() => {});
       }
-    })
-    .catch(() => {});
-  return () => {
-    removed = true;
-    if (handle) {
-      void handle.remove();
+    } catch {
+      // Ignore cleanup errors
     }
   };
+
+  try {
+    const maybePromise = plugin.addListener(eventName, (event: T) => {
+      if (!removed) cb(event);
+    });
+    if (maybePromise && typeof (maybePromise as Promise<RemovableHandle>).then === 'function') {
+      (maybePromise as Promise<RemovableHandle>)
+        .then((h) => {
+          if (removed) {
+            safeRemove(h);
+          } else {
+            handle = h;
+          }
+        })
+        .catch(() => {});
+    } else if (maybePromise) {
+      handle = maybePromise as RemovableHandle;
+    }
+  } catch {
+    // Ignore unsupported listener registration errors
+  }
+
+  return () => {
+    removed = true;
+    safeRemove(handle);
+    handle = null;
+  };
+}
+
+export function subscribeNativeCallState(
+  cb: (event: NativeCallStateEvent) => void
+): () => void {
+  return subscribePluginEvent<NativeCallStateEvent>('nativeCallState', cb);
 }
 
 export function subscribeSipRegistrationState(
   cb: (event: NativeSipRegistrationEvent) => void
 ): () => void {
-  const plugin = getNativePlugin();
-  if (!plugin?.addListener) return () => {};
-  let removed = false;
-  let handle: { remove: () => Promise<void> } | null = null;
-  void plugin
-    .addListener('sipRegistrationState', (event: NativeSipRegistrationEvent) => {
-      if (!removed) cb(event);
-    })
-    .then((h) => {
-      if (removed) {
-        void h.remove();
-      } else {
-        handle = h;
-      }
-    })
-    .catch(() => {});
-  return () => {
-    removed = true;
-    if (handle) {
-      void handle.remove();
-    }
-  };
+  return subscribePluginEvent<NativeSipRegistrationEvent>('sipRegistrationState', cb);
 }
