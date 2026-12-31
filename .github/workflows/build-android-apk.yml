@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -318,8 +318,24 @@ jobs:
           ls -lh ProDialer-debug.apk
 
       - name: Upload ProDialer APK artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
+          name: ProDialer-Android-APK
           path: ProDialer-debug.apk
-          archive: false
+          compression-level: 0
           retention-days: 30
+
+      - name: Publish direct APK to GitHub Releases
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: v1.0.${{ github.run_number }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" ProDialer-debug.apk --clobber
+          else
+            gh release create "$TAG_NAME" ProDialer-debug.apk \
+              --title "ProDialer $TAG_NAME" \
+              --notes "Direct APK download (no ZIP extraction needed)." \
+              --latest
+          fi
