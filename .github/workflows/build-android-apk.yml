@@ -311,14 +311,15 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Rename APK output
+      - name: Rename and verify APK output
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk ProDialer-debug.apk
+          unzip -t ProDialer-debug.apk >/dev/null
           ls -lh ProDialer-debug.apk
 
       - name: Upload ProDialer APK artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ProDialer-Android-APK
           path: ProDialer-debug.apk
+          archive: false
           retention-days: 30
