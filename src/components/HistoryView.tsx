@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
   MessageCircle,
@@ -96,6 +96,8 @@ export function HistoryView({
     number: string;
     contact?: Contact;
   } | null>(null);
+  const [visibleCount, setVisibleCount] = useState(60);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
   const outgoingSips = useMemo(
     () => sipAccounts.filter((s) => s.enabled && s.callMode !== 'incoming_only'),
@@ -125,51 +127,100 @@ export function HistoryView({
     setPendingSipCall({ number: phoneNumber, contact: matchedContact });
   };
 
+  // O(1) contact lookup maps so thousands of call logs never freeze the UI
+  const contactLookup = useMemo(() => {
+    const byId = new Map<string, Contact>();
+    const byPhone = new Map<string, Contact>();
+    for (let i = 0; i < contacts.length; i += 1) {
+      const c = contacts[i];
+      if (!c) continue;
+      if (c.id) byId.set(c.id, c);
+      const norm = normalizePhone(c.phone || '');
+      if (norm && !byPhone.has(norm)) byPhone.set(norm, c);
+    }
+    return { byId, byPhone };
+  }, [contacts]);
+
+  // Reset visible window whenever filters/search change
+  useEffect(() => {
+    setVisibleCount(60);
+  }, [typeFilter, dateFilter, lengthFilter, search]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const digits = normalizePhone(q);
     const now = new Date();
+    const nowMs = now.getTime();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     const startOfYesterday = startOfToday - 86400_000;
+    const weekAgo = nowMs - 7 * 86400_000;
+    const monthAgo = nowMs - 30 * 86400_000;
 
     return callHistory.filter((rec) => {
+      if (!rec) return false;
       if (typeFilter !== 'all' && rec.type !== typeFilter) return false;
 
       if (dateFilter !== 'any') {
         const ts = new Date(rec.timestamp).getTime();
         if (dateFilter === 'today' && ts < startOfToday) return false;
         if (dateFilter === 'yesterday' && (ts < startOfYesterday || ts >= startOfToday)) return false;
-        if (dateFilter === '7d' && ts < now.getTime() - 7 * 86400_000) return false;
-        if (dateFilter === '30d' && ts < now.getTime() - 30 * 86400_000) return false;
+        if (dateFilter === '7d' && ts < weekAgo) return false;
+        if (dateFilter === '30d' && ts < monthAgo) return false;
       }
 
       if (lengthFilter !== 'any') {
-        if (lengthFilter === 'zero' && rec.durationSec > 0) return false;
-        if (lengthFilter === 'short' && (rec.durationSec === 0 || rec.durationSec >= 60)) return false;
-        if (lengthFilter === 'medium' && (rec.durationSec < 60 || rec.durationSec > 300)) return false;
-        if (lengthFilter === 'long' && rec.durationSec <= 300) return false;
+        const dur = rec.durationSec || 0;
+        if (lengthFilter === 'zero' && dur > 0) return false;
+        if (lengthFilter === 'short' && (dur === 0 || dur >= 60)) return false;
+        if (lengthFilter === 'medium' && (dur < 60 || dur > 300)) return false;
+        if (lengthFilter === 'long' && dur <= 300) return false;
       }
 
       if (!q) return true;
       return (
-        rec.callerName.toLowerCase().includes(q) ||
-        rec.accountLabel.toLowerCase().includes(q) ||
+        (rec.callerName || '').toLowerCase().includes(q) ||
+        (rec.accountLabel || '').toLowerCase().includes(q) ||
         (rec.carrierName?.toLowerCase().includes(q) ?? false) ||
-        (digits.length > 0 && normalizePhone(rec.phoneNumber).includes(digits))
+        (digits.length > 0 && normalizePhone(rec.phoneNumber || '').includes(digits))
       );
     });
   }, [callHistory, typeFilter, dateFilter, lengthFilter, search]);
 
+  const visibleItems = useMemo(
+    () => filtered.slice(0, visibleCount),
+    [filtered, visibleCount]
+  );
+
+  const hasMore = filtered.length > visibleCount;
+
+  // Seamlessly load the next batch of call logs as the user scrolls
+  useEffect(() => {
+    if (!hasMore || typeof IntersectionObserver === 'undefined') return;
+    const el = loadMoreRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisibleCount((prev) => Math.min(prev + 60, filtered.length));
+        }
+      },
+      { rootMargin: '280px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMore, filtered.length]);
+
   const grouped = useMemo(() => {
-    const groups: { label: string; items: CallRecord[] }[] = [];
-    filtered.forEach((rec) => {
-      const label = formatDateGroup(rec.timestamp, lang);
-      const existing = groups.find((g) => g.label === label);
-      if (existing) existing.items.push(rec);
-      else groups.push({ label, items: [rec] });
-    });
-    return groups;
-  }, [filtered, lang]);
+    const map = new Map<string, CallRecord[]>();
+    for (let i = 0; i < visibleItems.length; i += 1) {
+      const rec = visibleItems[i];
+      const label = formatDateGroup(rec.timestamp, lang) || (lang === 'bn' ? 'অন্যান্য' : 'Other');
+      const bucket = map.get(label);
+      if (bucket) bucket.push(rec);
+      else map.set(label, [rec]);
+    }
+    return Array.from(map, ([label, items]) => ({ label, items }));
+  }, [visibleItems, lang]);
 
   const renderTypeIcon = (type: CallType) => {
     switch (type) {
@@ -332,12 +383,13 @@ export function HistoryView({
               </h2>
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
                 {group.items.map((rec) => {
-                  const matchedContact = contacts.find(
-                    (c) =>
-                      c.id === rec.contactId ||
-                      normalizePhone(c.phone) === normalizePhone(rec.phoneNumber)
-                  );
-                  const cleanDigits = cleanDigitsForExternalApp(rec.phoneNumber);
+                  const phoneRaw = rec.phoneNumber || '';
+                  const phoneNorm = normalizePhone(phoneRaw);
+                  const matchedContact =
+                    (rec.contactId ? contactLookup.byId.get(rec.contactId) : undefined) ??
+                    (phoneNorm ? contactLookup.byPhone.get(phoneNorm) : undefined);
+                  const displayName = rec.callerName || phoneRaw || 'Unknown';
+                  const cleanDigits = cleanDigitsForExternalApp(phoneRaw);
                   const waUrl = `https://wa.me/${cleanDigits}`;
                   const tgUrl = `https://t.me/+${cleanDigits}`;
                   const isMissedOrRejected = rec.type === 'missed' || rec.type === 'rejected';
@@ -352,14 +404,14 @@ export function HistoryView({
                         <div className="flex items-center gap-3.5 min-w-0">
                           <div
                             className={`w-12 h-12 rounded-full text-white text-sm font-bold flex items-center justify-center shrink-0 ${getAvatarColor(
-                              rec.callerName || rec.phoneNumber
+                              displayName
                             )}`}
                           >
-                            {getInitials(rec.callerName)}
+                            {getInitials(displayName)}
                           </div>
                           <div className="min-w-0">
                             <div className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9] truncate">
-                              {rec.callerName}
+                              {displayName}
                             </div>
                             <div className="flex items-center gap-1.5 text-xs mt-0.5 tabular-nums truncate">
                               {renderTypeIcon(rec.type)}
@@ -550,6 +602,19 @@ export function HistoryView({
               </div>
             </div>
           ))}
+          {hasMore && (
+            <div ref={loadMoreRef} className="pt-1 pb-2 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => Math.min(prev + 60, filtered.length))}
+                className="px-5 h-10 rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-semibold text-[var(--pd-accent)] hover:border-[var(--pd-accent)] transition-colors touch-manipulation"
+              >
+                {lang === 'bn'
+                  ? `আরও দেখুন (${filtered.length - visibleCount} বাকি)`
+                  : `Load more (${filtered.length - visibleCount} left)`}
+              </button>
+            </div>
+          )}
         </div>
       )}
 

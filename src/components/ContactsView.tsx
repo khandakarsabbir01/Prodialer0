@@ -86,6 +86,7 @@ export function ContactsView({
     pendingPhoneForNewContact ? { ...EMPTY_FORM, phone: pendingPhoneForNewContact } : EMPTY_FORM
   );
   const [formError, setFormError] = useState('');
+  const [visibleCount, setVisibleCount] = useState(80);
 
   useEffect(() => {
     if (pendingPhoneForNewContact) {
@@ -97,22 +98,37 @@ export function ContactsView({
     }
   }, [pendingPhoneForNewContact, onConsumePendingPhone]);
 
+  useEffect(() => {
+    setVisibleCount(80);
+  }, [filter, search]);
+
+  const favoritesCount = useMemo(
+    () => contacts.filter((c) => c.favorite).length,
+    [contacts]
+  );
+
   const filteredContacts = useMemo(() => {
     const q = search.trim().toLowerCase();
     const digits = normalizePhone(q);
-    return [...contacts]
+    return contacts
       .filter((c) => (filter === 'favorites' ? c.favorite : true))
       .filter((c) => {
         if (!q) return true;
         return (
-          c.name.toLowerCase().includes(q) ||
+          (c.name || '').toLowerCase().includes(q) ||
           (c.company?.toLowerCase().includes(q) ?? false) ||
           (c.email?.toLowerCase().includes(q) ?? false) ||
-          (digits.length > 0 && normalizePhone(c.phone).includes(digits))
+          (digits.length > 0 && normalizePhone(c.phone || '').includes(digits))
         );
       })
-      .sort((a, b) => a.name.localeCompare(b.name));
+      .slice()
+      .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   }, [contacts, filter, search]);
+
+  const visibleContacts = useMemo(
+    () => filteredContacts.slice(0, visibleCount),
+    [filteredContacts, visibleCount]
+  );
 
   const selectedContact =
     contacts.find((c) => c.id === selectedId) ?? filteredContacts[0] ?? null;
@@ -212,7 +228,7 @@ export function ContactsView({
             {t.contacts.title}
           </h1>
           <p className="text-xs text-[#52647D] dark:text-[#94A3B8] mt-0.5 tabular-nums">
-            {contacts.length} total · {contacts.filter((c) => c.favorite).length} favorites
+            {contacts.length} total · {favoritesCount} favorites
           </p>
         </div>
 
@@ -285,7 +301,7 @@ export function ContactsView({
             </p>
           ) : (
             <div className="divide-y divide-[#D8E2EE] dark:divide-[#1E2E4A] max-h-[540px] overflow-y-auto pr-1">
-              {filteredContacts.map((contact) => {
+              {visibleContacts.map((contact) => {
                 const isSelected = selectedContact?.id === contact.id;
                 return (
                   <button
@@ -320,6 +336,19 @@ export function ContactsView({
                   </button>
                 );
               })}
+              {filteredContacts.length > visibleCount && (
+                <div className="py-3 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setVisibleCount((prev) => Math.min(prev + 80, filteredContacts.length))
+                    }
+                    className="px-4 h-9 rounded-full bg-[#F4F7FB] dark:bg-[#111D33] border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-semibold text-[var(--pd-accent)] touch-manipulation"
+                  >
+                    Load more ({filteredContacts.length - visibleCount} left)
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </section>

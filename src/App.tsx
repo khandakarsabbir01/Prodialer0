@@ -1505,6 +1505,13 @@ export default function App() {
     }
   };
 
+  const switchTab = (tab: MainTab) => {
+    setActiveView(tab);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  };
+
   const mainNavItems: { id: MainTab; label: string; icon: React.ReactNode }[] = [
     { id: 'history', label: t.tabs.history, icon: <Clock className="w-5 h-5" /> },
     { id: 'contacts', label: t.tabs.contacts, icon: <Users className="w-5 h-5" /> },
@@ -1668,7 +1675,13 @@ export default function App() {
       </header>
 
       {/* Main Content Area */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7 pb-24 lg:pb-10">
+      <main
+        className={`flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 ${
+          activeView === 'dialer'
+            ? 'pt-2 pb-[78px] lg:py-7 lg:pb-10'
+            : 'py-5 sm:py-7 pb-24 lg:pb-10'
+        }`}
+      >
         {nativeApp &&
           nativePerms &&
           (!nativePerms.contacts || !nativePerms.callLog || !nativePerms.phone) && (
@@ -1915,7 +1928,9 @@ export default function App() {
       {/* Mobile Fixed 4-Tab Bottom Navigation Bar: Call History | Contacts | Keypad | Settings */}
       <nav
         aria-label="Mobile navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[70px] bg-white/95 dark:bg-[#0C1424]/95 backdrop-blur-md border-t border-[#D8E2EE] dark:border-[#1E2E4A] grid grid-cols-4 items-center px-2"
+        className={`lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[72px] border-t border-[#D8E2EE] dark:border-[#1E2E4A] grid grid-cols-4 items-stretch pointer-events-auto ${
+          settings.pureBlackOled ? 'bg-white dark:bg-black' : 'bg-white dark:bg-[#0C1424]'
+        }`}
       >
         {mainNavItems.map((item) => {
           const active =
@@ -1924,11 +1939,11 @@ export default function App() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setActiveView(item.id)}
-              className="min-h-[54px] flex flex-col items-center justify-center gap-1 transition-colors"
+              onClick={() => switchTab(item.id)}
+              className="w-full h-full flex flex-col items-center justify-center gap-1 select-none touch-manipulation active:scale-95 transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-[var(--pd-accent)]"
             >
               <span
-                className={`px-4 py-1 rounded-full transition-colors ${
+                className={`px-4 py-1 rounded-full transition-colors pointer-events-none ${
                   active
                     ? 'bg-[var(--pd-accent)]/15 text-[var(--pd-accent)]'
                     : 'text-[#52647D] dark:text-[#94A3B8]'
@@ -1937,7 +1952,7 @@ export default function App() {
                 {item.icon}
               </span>
               <span
-                className={`text-[11px] whitespace-nowrap ${
+                className={`text-[11px] whitespace-nowrap pointer-events-none ${
                   active
                     ? 'font-bold text-[var(--pd-accent)]'
                     : 'font-medium text-[#52647D] dark:text-[#94A3B8]'
