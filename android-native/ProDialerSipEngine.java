@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
+import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
@@ -19,6 +20,8 @@ import android.media.audiofx.NoiseSuppressor;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
+import android.util.Log;
 import androidx.core.app.NotificationCompat;
 
 import java.io.ByteArrayOutputStream;
@@ -65,6 +68,7 @@ import java.util.regex.Pattern;
  */
 public class ProDialerSipEngine {
 
+    private static final String TAG = "ProDialerSIP";
     public static final String ACTION_SIP_ANSWER = "com.prodialer.SIP_ACTION_ANSWER";
     public static final String ACTION_SIP_DECLINE = "com.prodialer.SIP_ACTION_DECLINE";
     public static final String ACTION_SIP_HANGUP = "com.prodialer.SIP_ACTION_HANGUP";
@@ -219,6 +223,7 @@ public class ProDialerSipEngine {
     private volatile ActiveSipCall activeCall = null;
     private volatile SipCallSnapshot latestSnapshot = null;
     private RtpMediaEngine mediaEngine = null;
+    private AudioFocusRequest audioFocusRequest = null;
 
     private ProDialerSipEngine(Context context) {
         this.appContext = context.getApplicationContext();
@@ -337,7 +342,8 @@ public class ProDialerSipEngine {
             try {
                 // Ensure socket is opened & resolved
                 activeSession.ensureReady();
-                int localRtpPort = allocateLocalRtpPort();
+                DatagramSocket rtpSock = allocateLocalRtpSocket();
+                int localRtpPort = rtpSock != null ? rtpSock.getLocalPort() : 0;
                 String callId = UUID.randomUUID().toString() + "@" + activeSession.getLocalIp();
                 String fromTag = randomHex(8);
 
@@ -349,7 +355,8 @@ public class ProDialerSipEngine {
                     "",
                     fromTag,
                     null,
-                    localRtpPort
+                    localRtpPort,
+                    rtpSock
                 );
                 activeCall = call;
                 call.phase = "connecting";
@@ -489,13 +496,12 @@ public class ProDialerSipEngine {
                         return true;
                     }
                 }
+                // Do NOT fall back to A2DP-only devices on API 31+ (causes silent SCO routing)
+                return false;
             }
             AudioDeviceInfo[] outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
             for (AudioDeviceInfo dev : outputs) {
-                int t = dev.getType();
-                if (t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                    || t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
-                    || t == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                if (dev.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
                     return true;
                 }
             }
@@ -509,14 +515,22 @@ public class ProDialerSipEngine {
         try {
             AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return false;
-            am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            }
+            try {
+                am.setMicrophoneMute(false);
+            } catch (Exception ignored) {
+            }
 
             if ("bluetooth".equals(route)) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     AudioDeviceInfo target = null;
                     for (AudioDeviceInfo dev : am.getAvailableCommunicationDevices()) {
-                        if (dev.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                            || dev.getType() == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                        int t = dev.getType();
+                        if (t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                            || t == AudioDeviceInfo.TYPE_BLE_HEADSET
+                            || t == AudioDeviceInfo.TYPE_BLE_SPEAKER) {
                             target = dev;
                             break;
                         }
@@ -525,6 +539,7 @@ public class ProDialerSipEngine {
                         am.setSpeakerphoneOn(false);
                         return am.setCommunicationDevice(target);
                     }
+                    return false;
                 }
                 if (am.isBluetoothScoAvailableOffCall()) {
                     am.setSpeakerphoneOn(false);
@@ -555,9 +570,27 @@ public class ProDialerSipEngine {
                 am.setSpeakerphoneOn(true);
                 return true;
             } else {
-                // Earpiece / wired default
+                // Earpiece or wired headset (explicitly prefer wired headset / earpiece on API 31+)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    am.clearCommunicationDevice();
+                    AudioDeviceInfo preferred = null;
+                    AudioDeviceInfo earpiece = null;
+                    for (AudioDeviceInfo dev : am.getAvailableCommunicationDevices()) {
+                        int t = dev.getType();
+                        if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                            || t == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                            preferred = dev;
+                            break;
+                        }
+                        if (t == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                            earpiece = dev;
+                        }
+                    }
+                    AudioDeviceInfo chosen = preferred != null ? preferred : earpiece;
+                    if (chosen != null) {
+                        am.setCommunicationDevice(chosen);
+                    } else {
+                        am.clearCommunicationDevice();
+                    }
                 } else {
                     try {
                         am.stopBluetoothSco();
@@ -569,13 +602,59 @@ public class ProDialerSipEngine {
                 return true;
             }
         } catch (Exception e) {
+            Log.w(TAG, "applyAudioRoute failed: " + e.getMessage());
             return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void requestVoiceAudioFocus() {
+        try {
+            AudioManager am = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build();
+                audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs)
+                    .setWillPauseWhenDucked(false)
+                    .build();
+                am.requestAudioFocus(audioFocusRequest);
+            } else {
+                am.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_VOICE_CALL,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                );
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "requestVoiceAudioFocus failed: " + e.getMessage());
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void abandonVoiceAudioFocus() {
+        try {
+            AudioManager am = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (audioFocusRequest != null) {
+                    am.abandonAudioFocusRequest(audioFocusRequest);
+                    audioFocusRequest = null;
+                }
+            } else {
+                am.abandonAudioFocus(null);
+            }
+        } catch (Exception ignored) {
         }
     }
 
     @SuppressWarnings("deprecation")
     private void restoreAudioMode() {
         try {
+            abandonVoiceAudioFocus();
             AudioManager am = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -595,27 +674,45 @@ public class ProDialerSipEngine {
 
     private synchronized void startMedia(ActiveSipCall call) {
         if (call == null || call.remoteRtpIp == null || call.remoteRtpIp.isEmpty() || call.remoteRtpPort <= 0) {
+            Log.w(TAG, "startMedia skipped: remote RTP missing");
             return;
         }
         if (mediaEngine != null && mediaEngine.isRunning()) {
             mediaEngine.updateRemote(call.remoteRtpIp, call.remoteRtpPort, call.payloadType);
+            // Re-punch NAT hole whenever remote SDP updates (e.g. 183 -> 200 OK)
+            mediaEngine.sendNatPunchBurst();
+            if ("active".equals(call.phase)) {
+                applyAudioRoute(appContext, call.bluetooth ? "bluetooth" : (call.speaker ? "speaker" : "earpiece"));
+            }
             return;
         }
         stopMedia();
         try {
+            requestVoiceAudioFocus();
             AudioManager am = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
             if (am != null) {
                 am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                // Auto-route to Bluetooth headset if one is already connected!
+                try {
+                    am.setMicrophoneMute(false);
+                } catch (Exception ignored) {
+                }
+                // Auto-route to Bluetooth SCO/BLE headset ONLY if genuinely available as communication device
                 if (isBluetoothHeadsetAvailable(appContext)) {
                     boolean btOk = applyAudioRoute(appContext, "bluetooth");
                     call.bluetooth = btOk;
-                    call.speaker = false;
+                    call.speaker = !btOk && call.speaker;
+                    if (!btOk) {
+                        applyAudioRoute(appContext, call.speaker ? "speaker" : "earpiece");
+                    }
                 } else {
+                    call.bluetooth = false;
                     applyAudioRoute(appContext, call.speaker ? "speaker" : "earpiece");
                 }
             }
+            DatagramSocket existingSock = call.rtpSocket;
+            call.rtpSocket = null;
             mediaEngine = new RtpMediaEngine(
+                existingSock,
                 call.localRtpPort,
                 call.remoteRtpIp,
                 call.remoteRtpPort,
@@ -625,7 +722,11 @@ public class ProDialerSipEngine {
             mediaEngine.setMuted(call.muted);
             mediaEngine.setHold(call.hold);
             mediaEngine.start();
+            Log.d(TAG, "RTP started local=" + call.localRtpPort
+                + " -> remote=" + call.remoteRtpIp + ":" + call.remoteRtpPort
+                + " pt=" + call.payloadType);
         } catch (Exception e) {
+            Log.e(TAG, "startMedia failed: " + e.getMessage(), e);
             mediaEngine = null;
         }
     }
@@ -645,6 +746,13 @@ public class ProDialerSipEngine {
         if (call == null) return;
         if (activeCall == call) {
             activeCall = null;
+        }
+        if (call.rtpSocket != null) {
+            try {
+                call.rtpSocket.close();
+            } catch (Exception ignored) {
+            }
+            call.rtpSocket = null;
         }
         stopMedia();
         cancelNotification();
@@ -843,17 +951,23 @@ public class ProDialerSipEngine {
         }
     }
 
-    private int allocateLocalRtpPort() {
-        for (int i = 0; i < 10; i++) {
-            int candidate = 10000 + (random.nextInt(10000) * 2);
+    private DatagramSocket allocateLocalRtpSocket() {
+        for (int i = 0; i < 12; i++) {
+            int candidate = 10000 + (random.nextInt(15000) * 2);
             try {
                 DatagramSocket s = new DatagramSocket(candidate);
-                s.close();
-                return candidate;
+                s.setReuseAddress(true);
+                return s;
             } catch (Exception ignored) {
             }
         }
-        return 0;
+        try {
+            DatagramSocket s = new DatagramSocket(0);
+            s.setReuseAddress(true);
+            return s;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private static String sanitizeSipUser(String raw) {
@@ -891,6 +1005,32 @@ public class ProDialerSipEngine {
         }
     }
 
+    private static String getLocalIpForTarget(InetAddress target, int port) {
+        if (target != null) {
+            DatagramSocket probe = null;
+            try {
+                probe = new DatagramSocket();
+                probe.connect(target, port > 0 ? port : 5060);
+                InetAddress local = probe.getLocalAddress();
+                if (local instanceof Inet4Address && !local.isLoopbackAddress() && !local.isAnyLocalAddress()) {
+                    String addr = local.getHostAddress();
+                    if (addr != null && !addr.startsWith("0.") && !addr.startsWith("169.254.")) {
+                        return addr;
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (probe != null) {
+                    try {
+                        probe.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        return getDeviceLocalIp();
+    }
+
     private static String getDeviceLocalIp() {
         try {
             Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
@@ -899,7 +1039,10 @@ public class ProDialerSipEngine {
                 if (!ni.isUp() || ni.isLoopback()) continue;
                 for (InetAddress addr : Collections.list(ni.getInetAddresses())) {
                     if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
-                        return addr.getHostAddress();
+                        String host = addr.getHostAddress();
+                        if (host != null && !host.startsWith("169.254.")) {
+                            return host;
+                        }
                     }
                 }
             }
@@ -932,6 +1075,7 @@ public class ProDialerSipEngine {
         volatile int payloadType = 0; // 0 = PCMU, 8 = PCMA
         volatile int dtmfPayloadType = 101;
         final int localRtpPort;
+        volatile DatagramSocket rtpSocket;
         volatile boolean inviteAuthRetried = false;
         volatile boolean ackSent = false;
 
@@ -951,7 +1095,8 @@ public class ProDialerSipEngine {
             String remoteDisplayName,
             String fromTag,
             String toTag,
-            int localRtpPort
+            int localRtpPort,
+            DatagramSocket rtpSocket
         ) {
             this.session = session;
             this.callId = callId;
@@ -961,6 +1106,7 @@ public class ProDialerSipEngine {
             this.fromTag = fromTag;
             this.toTag = toTag;
             this.localRtpPort = localRtpPort;
+            this.rtpSocket = rtpSocket;
             this.remoteUri = "sip:" + remoteNumber + "@" + session.config.domain;
             this.contactTarget = this.remoteUri;
         }
@@ -1046,14 +1192,17 @@ public class ProDialerSipEngine {
                     tcpOut = tcpSocket.getOutputStream();
                     localIp = tcpSocket.getLocalAddress() != null
                         ? tcpSocket.getLocalAddress().getHostAddress()
-                        : getDeviceLocalIp();
+                        : getLocalIpForTarget(serverAddr, config.port);
+                    if (localIp == null || localIp.startsWith("0.") || localIp.equals("127.0.0.1")) {
+                        localIp = getLocalIpForTarget(serverAddr, config.port);
+                    }
                     localPort = tcpSocket.getLocalPort();
                 }
             } else {
                 if (udpSocket == null || udpSocket.isClosed()) {
                     udpSocket = new DatagramSocket();
                     udpSocket.setSoTimeout(5000);
-                    localIp = getDeviceLocalIp();
+                    localIp = getLocalIpForTarget(serverAddr, config.port);
                     localPort = udpSocket.getLocalPort();
                 }
             }
@@ -1458,7 +1607,7 @@ public class ProDialerSipEngine {
                     call.phase = "connecting";
                     if (code == 183 && body != null && !body.trim().isEmpty()) {
                         applyRemoteSdp(call, body);
-                        startMedia(call);
+                        executor.execute(() -> startMedia(call));
                     }
                     postCallNotification(call);
                     emitCallSnapshot(call, null);
@@ -1479,12 +1628,14 @@ public class ProDialerSipEngine {
                     }
                 } else if (code >= 200 && code < 300) {
                     try {
-                        applyRemoteSdp(call, body);
+                        if (body != null && !body.trim().isEmpty()) {
+                            applyRemoteSdp(call, body);
+                        }
                         sendAck(call, respCSeq, call.inviteBranch, true);
                         call.ackSent = true;
                         call.phase = "active";
                         if (call.startedAt == 0L) call.startedAt = System.currentTimeMillis();
-                        startMedia(call);
+                        executor.execute(() -> startMedia(call));
                         postCallNotification(call);
                         emitCallSnapshot(call, null);
                     } catch (Exception e) {
@@ -1553,7 +1704,8 @@ public class ProDialerSipEngine {
                         if (cs != null) invCSeq = Integer.parseInt(cs.split("\\s+")[0]);
                     } catch (Exception ignored) {
                     }
-                    int localRtp = allocateLocalRtpPort();
+                    DatagramSocket rtpSock = allocateLocalRtpSocket();
+                    int localRtp = rtpSock != null ? rtpSock.getLocalPort() : 0;
                     ActiveSipCall call = new ActiveSipCall(
                         this,
                         callId != null ? callId : UUID.randomUUID().toString(),
@@ -1562,7 +1714,8 @@ public class ProDialerSipEngine {
                         callerName,
                         extractTag(fromHdr),
                         randomHex(8),
-                        localRtp
+                        localRtp,
+                        rtpSock
                     );
                     call.incomingVia = headers.get("via");
                     call.incomingFrom = fromHdr;
@@ -1597,7 +1750,10 @@ public class ProDialerSipEngine {
                 } else if ("ACK".equals(method)) {
                     ActiveSipCall call = activeCall;
                     if (call != null && call.callId.equals(callId) && "active".equals(call.phase)) {
-                        startMedia(call);
+                        if (body != null && !body.trim().isEmpty()) {
+                            applyRemoteSdp(call, body);
+                        }
+                        executor.execute(() -> startMedia(call));
                     }
                 }
             } catch (Exception ignored) {
@@ -1642,32 +1798,45 @@ public class ProDialerSipEngine {
 
     private static void applyRemoteSdp(ActiveSipCall call, String sdp) {
         if (call == null || sdp == null || sdp.isEmpty()) return;
-        String ip = null;
+        String sessionIp = null;
+        String mediaIp = null;
+        boolean inAudioSection = false;
         int port = 0;
         int chosenPt = -1;
         int dtmfPt = 101;
         String[] lines = sdp.split("\r?\n");
         for (String raw : lines) {
             String line = raw.trim();
-            if (line.startsWith("c=IN IP4 ")) {
-                ip = line.substring(9).trim();
-            } else if (line.startsWith("m=audio ")) {
-                String[] tok = line.split("\\s+");
-                if (tok.length >= 4) {
-                    try {
-                        port = Integer.parseInt(tok[1]);
-                    } catch (Exception ignored) {
-                    }
-                    for (int i = 3; i < tok.length; i++) {
-                        if ("0".equals(tok[i])) {
-                            chosenPt = 0;
-                            break;
-                        } else if ("8".equals(tok[i]) && chosenPt < 0) {
-                            chosenPt = 8;
+            if (line.startsWith("m=")) {
+                inAudioSection = line.startsWith("m=audio ");
+                if (inAudioSection) {
+                    String[] tok = line.split("\\s+");
+                    if (tok.length >= 4) {
+                        try {
+                            port = Integer.parseInt(tok[1]);
+                        } catch (Exception ignored) {
+                        }
+                        // Respect server's codec preference order (PCMU=0 or PCMA=8)
+                        for (int i = 3; i < tok.length; i++) {
+                            if ("0".equals(tok[i])) {
+                                chosenPt = 0;
+                                break;
+                            } else if ("8".equals(tok[i])) {
+                                chosenPt = 8;
+                                break;
+                            }
                         }
                     }
                 }
-            } else if (line.startsWith("a=rtpmap:") && line.toLowerCase(Locale.US).contains("telephone-event")) {
+            } else if (line.startsWith("c=IN IP4 ")) {
+                String candidate = line.substring(9).trim();
+                int slash = candidate.indexOf('/');
+                if (slash > 0) candidate = candidate.substring(0, slash).trim();
+                if (!candidate.isEmpty() && !"0.0.0.0".equals(candidate)) {
+                    if (inAudioSection) mediaIp = candidate;
+                    else sessionIp = candidate;
+                }
+            } else if (inAudioSection && line.startsWith("a=rtpmap:") && line.toLowerCase(Locale.US).contains("telephone-event")) {
                 try {
                     String after = line.substring(9);
                     dtmfPt = Integer.parseInt(after.split("\\s+")[0]);
@@ -1675,7 +1844,8 @@ public class ProDialerSipEngine {
                 }
             }
         }
-        if (ip != null && !ip.isEmpty()) call.remoteRtpIp = ip;
+        String finalIp = mediaIp != null ? mediaIp : sessionIp;
+        if (finalIp != null && !finalIp.isEmpty()) call.remoteRtpIp = finalIp;
         if (port > 0) call.remoteRtpPort = port;
         if (chosenPt == 0 || chosenPt == 8) call.payloadType = chosenPt;
         call.dtmfPayloadType = dtmfPt;
@@ -1736,9 +1906,10 @@ public class ProDialerSipEngine {
     // Full-Duplex G.711 (PCMU/PCMA) RTP Audio Engine
     // =========================================================================
     private static class RtpMediaEngine {
-        private static final int SAMPLE_RATE = 8000;
+        private static final int RTP_RATE = 8000;
         private static final int FRAME_SAMPLES = 160; // 20 ms at 8 kHz
 
+        private final DatagramSocket preboundSocket;
         private final int localPort;
         private volatile InetAddress remoteAddr;
         private volatile int remotePort;
@@ -1751,17 +1922,29 @@ public class ProDialerSipEngine {
 
         private DatagramSocket socket = null;
         private AudioRecord recorder = null;
+        private int recordRate = RTP_RATE;
         private AudioTrack player = null;
+        private int playRate = RTP_RATE;
         private AcousticEchoCanceler aec = null;
         private NoiseSuppressor ns = null;
 
         private Thread sendThread = null;
         private Thread recvThread = null;
+        private final Object txLock = new Object();
+        private volatile boolean learnedSymmetric = false;
         private int seq = new SecureRandom().nextInt(32000);
         private long timestamp = 0L;
         private final int ssrc = new SecureRandom().nextInt();
 
-        RtpMediaEngine(int localPort, String remoteIp, int remotePort, int payloadType, int dtmfPayloadType) throws IOException {
+        RtpMediaEngine(
+            DatagramSocket preboundSocket,
+            int localPort,
+            String remoteIp,
+            int remotePort,
+            int payloadType,
+            int dtmfPayloadType
+        ) throws IOException {
+            this.preboundSocket = preboundSocket;
             this.localPort = localPort;
             this.remoteAddr = InetAddress.getByName(remoteIp);
             this.remotePort = remotePort;
@@ -1786,67 +1969,187 @@ public class ProDialerSipEngine {
                 this.remoteAddr = InetAddress.getByName(ip);
                 this.remotePort = port;
                 this.payloadType = (pt == 8) ? 8 : 0;
+                this.learnedSymmetric = false;
             } catch (Exception ignored) {
             }
         }
 
-        void start() throws IOException {
-            socket = localPort > 0 ? new DatagramSocket(localPort) : new DatagramSocket();
-            socket.setSoTimeout(1000);
-            running = true;
+        void sendNatPunchBurst() {
+            final DatagramSocket sock = this.socket;
+            final InetAddress dst = this.remoteAddr;
+            final int dstPort = this.remotePort;
+            if (!running || sock == null || dst == null || dstPort <= 0) return;
+            new Thread(() -> {
+                try {
+                    byte[] pkt = new byte[12 + FRAME_SAMPLES];
+                    int pt = payloadType;
+                    byte silence = (pt == 8) ? (byte) 0xD5 : (byte) 0xFF;
+                    for (int i = 12; i < pkt.length; i++) pkt[i] = silence;
+                    for (int n = 0; n < 3; n++) {
+                        if (!running) break;
+                        synchronized (txLock) {
+                            writeRtpHeader(pkt, pt, n == 0, seq++, timestamp, ssrc);
+                            timestamp += FRAME_SAMPLES;
+                            sock.send(new DatagramPacket(pkt, pkt.length, dst, dstPort));
+                        }
+                        Thread.sleep(20);
+                    }
+                } catch (Exception ignored) {
+                }
+            }, "ProDialer-RTP-Punch").start();
+        }
 
-            int minRec = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            );
-            int recBuf = Math.max(minRec, FRAME_SAMPLES * 8);
-            recorder = new AudioRecord(
+        private AudioTrack initPlayer() {
+            int[] rates = new int[]{8000, 16000};
+            int[] perfModes = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new int[]{AudioTrack.PERFORMANCE_MODE_LOW_LATENCY, AudioTrack.PERFORMANCE_MODE_NONE}
+                : new int[]{0};
+            for (int rate : rates) {
+                for (int perf : perfModes) {
+                    AudioTrack candidate = null;
+                    try {
+                        int minPlay = AudioTrack.getMinBufferSize(
+                            rate,
+                            AudioFormat.CHANNEL_OUT_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT
+                        );
+                        if (minPlay <= 0) continue;
+                        int frameBytes = (rate / 50) * 2; // 20 ms in bytes
+                        int playBuf = Math.max(minPlay * 2, frameBytes * 12);
+                        AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build();
+                        AudioFormat fmt = new AudioFormat.Builder()
+                            .setSampleRate(rate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .build();
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            candidate = new AudioTrack.Builder()
+                                .setAudioAttributes(attrs)
+                                .setAudioFormat(fmt)
+                                .setBufferSizeInBytes(playBuf)
+                                .setTransferMode(AudioTrack.MODE_STREAM)
+                                .setPerformanceMode(perf)
+                                .build();
+                        } else {
+                            candidate = new AudioTrack(
+                                attrs,
+                                fmt,
+                                playBuf,
+                                AudioTrack.MODE_STREAM,
+                                AudioManager.AUDIO_SESSION_ID_GENERATE
+                            );
+                        }
+                        if (candidate.getState() == AudioTrack.STATE_INITIALIZED) {
+                            playRate = rate;
+                            candidate.play();
+                            Log.d(TAG, "AudioTrack ready at " + rate + " Hz perf=" + perf + " buf=" + playBuf);
+                            return candidate;
+                        }
+                        candidate.release();
+                    } catch (Exception e) {
+                        Log.w(TAG, "AudioTrack init failed at " + rate + " perf=" + perf + ": " + e.getMessage());
+                        if (candidate != null) {
+                            try {
+                                candidate.release();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+
+        private AudioRecord initRecorder() {
+            int[] sources = new int[]{
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                recBuf
-            );
+                MediaRecorder.AudioSource.MIC
+            };
+            int[] rates = new int[]{8000, 16000};
+            for (int rate : rates) {
+                for (int src : sources) {
+                    AudioRecord candidate = null;
+                    try {
+                        int minRec = AudioRecord.getMinBufferSize(
+                            rate,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT
+                        );
+                        if (minRec <= 0) continue;
+                        int frameBytes = (rate / 50) * 2;
+                        int recBuf = Math.max(minRec * 2, frameBytes * 8);
+                        candidate = new AudioRecord(
+                            src,
+                            rate,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                            recBuf
+                        );
+                        if (candidate.getState() == AudioRecord.STATE_INITIALIZED) {
+                            recordRate = rate;
+                            try {
+                                int sid = candidate.getAudioSessionId();
+                                if (AcousticEchoCanceler.isAvailable()) {
+                                    aec = AcousticEchoCanceler.create(sid);
+                                    if (aec != null) aec.setEnabled(true);
+                                }
+                                if (NoiseSuppressor.isAvailable()) {
+                                    ns = NoiseSuppressor.create(sid);
+                                    if (ns != null) ns.setEnabled(true);
+                                }
+                            } catch (Exception ignored) {
+                            }
+                            candidate.startRecording();
+                            if (candidate.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                                Log.d(TAG, "AudioRecord ready src=" + src + " rate=" + rate + " Hz buf=" + recBuf);
+                                return candidate;
+                            }
+                        }
+                        candidate.release();
+                    } catch (Exception e) {
+                        Log.w(TAG, "AudioRecord init failed src=" + src + " rate=" + rate + ": " + e.getMessage());
+                        if (candidate != null) {
+                            try {
+                                candidate.release();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                }
+            }
+            return null;
+        }
 
+        void start() throws IOException {
+            if (preboundSocket != null && !preboundSocket.isClosed()) {
+                socket = preboundSocket;
+            } else {
+                socket = localPort > 0 ? new DatagramSocket(localPort) : new DatagramSocket();
+            }
+            socket.setSoTimeout(1000);
             try {
-                int audioSessionId = recorder.getAudioSessionId();
-                if (AcousticEchoCanceler.isAvailable()) {
-                    aec = AcousticEchoCanceler.create(audioSessionId);
-                    if (aec != null) aec.setEnabled(true);
-                }
-                if (NoiseSuppressor.isAvailable()) {
-                    ns = NoiseSuppressor.create(audioSessionId);
-                    if (ns != null) ns.setEnabled(true);
-                }
+                socket.setReceiveBufferSize(65536);
+                socket.setSendBufferSize(65536);
             } catch (Exception ignored) {
             }
+            running = true;
 
-            int minPlay = AudioTrack.getMinBufferSize(
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            );
-            int playBuf = Math.max(minPlay, FRAME_SAMPLES * 8);
-            AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build();
-            AudioFormat fmt = new AudioFormat.Builder()
-                .setSampleRate(SAMPLE_RATE)
-                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .build();
-            player = new AudioTrack(
-                attrs,
-                fmt,
-                playBuf,
-                AudioTrack.MODE_STREAM,
-                AudioManager.AUDIO_SESSION_ID_GENERATE
-            );
+            // Punch NAT hole immediately so remote gateway starts sending RTP back even before mic warms up
+            sendNatPunchBurst();
 
-            recorder.startRecording();
-            player.play();
+            // Initialize playback & capture INDEPENDENTLY so incoming voice ALWAYS plays even if mic fails!
+            player = initPlayer();
+            recorder = initRecorder();
+
+            if (player == null) {
+                Log.e(TAG, "Failed to initialize AudioTrack on all rates");
+            }
+            if (recorder == null) {
+                Log.e(TAG, "Failed to initialize AudioRecord — RX-only with NAT keepalive silence");
+            }
 
             sendThread = new Thread(this::sendLoop, "ProDialer-RTP-TX");
             recvThread = new Thread(this::recvLoop, "ProDialer-RTP-RX");
@@ -1855,28 +2158,67 @@ public class ProDialerSipEngine {
         }
 
         private void sendLoop() {
-            short[] pcm = new short[FRAME_SAMPLES];
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+            } catch (Exception ignored) {
+            }
+            int ratio = (recordRate == 16000) ? 2 : 1;
+            int readSamples = FRAME_SAMPLES * ratio;
+            short[] rawPcm = new short[readSamples];
             byte[] rtp = new byte[12 + FRAME_SAMPLES];
+            long nextTickNs = System.nanoTime();
+
             while (running) {
                 try {
-                    int read = recorder.read(pcm, 0, FRAME_SAMPLES);
-                    if (read <= 0) {
-                        Thread.sleep(5);
-                        continue;
-                    }
                     if (hold) {
                         Thread.sleep(20);
+                        nextTickNs = System.nanoTime();
                         continue;
                     }
-                    int pt = payloadType;
-                    writeRtpHeader(rtp, pt, false, seq++, timestamp, ssrc);
-                    timestamp += read;
-                    for (int i = 0; i < read; i++) {
-                        short s = muted ? 0 : pcm[i];
-                        rtp[12 + i] = (pt == 8) ? linearToAlaw(s) : linearToUlaw(s);
+                    boolean gotMic = false;
+                    if (recorder != null && !muted) {
+                        int read = recorder.read(rawPcm, 0, readSamples);
+                        if (read >= readSamples) {
+                            gotMic = true;
+                        } else if (read > 0) {
+                            for (int i = read; i < readSamples; i++) rawPcm[i] = 0;
+                            gotMic = true;
+                        }
                     }
-                    DatagramPacket pkt = new DatagramPacket(rtp, 12 + read, remoteAddr, remotePort);
-                    socket.send(pkt);
+
+                    int pt = payloadType;
+                    if (gotMic) {
+                        for (int i = 0; i < FRAME_SAMPLES; i++) {
+                            short s;
+                            if (ratio == 2) {
+                                s = (short) ((rawPcm[i * 2] + rawPcm[i * 2 + 1]) / 2);
+                            } else {
+                                s = rawPcm[i];
+                            }
+                            rtp[12 + i] = (pt == 8) ? linearToAlaw(s) : linearToUlaw(s);
+                        }
+                    } else {
+                        byte silence = (pt == 8) ? (byte) 0xD5 : (byte) 0xFF;
+                        for (int i = 0; i < FRAME_SAMPLES; i++) rtp[12 + i] = silence;
+                    }
+
+                    InetAddress dst = remoteAddr;
+                    int dstPort = remotePort;
+                    if (dst != null && dstPort > 0 && socket != null && !socket.isClosed()) {
+                        synchronized (txLock) {
+                            writeRtpHeader(rtp, pt, false, seq++, timestamp, ssrc);
+                            timestamp += FRAME_SAMPLES;
+                            socket.send(new DatagramPacket(rtp, rtp.length, dst, dstPort));
+                        }
+                    }
+
+                    if (!gotMic) {
+                        // Pace silence frames strictly at 20 ms to maintain NAT mapping without flooding
+                        nextTickNs += 20_000_000L;
+                        long sleepMs = (nextTickNs - System.nanoTime()) / 1_000_000L;
+                        if (sleepMs > 0) Thread.sleep(sleepMs);
+                        else nextTickNs = System.nanoTime();
+                    }
                 } catch (Exception e) {
                     if (!running) break;
                 }
@@ -1884,29 +2226,78 @@ public class ProDialerSipEngine {
         }
 
         private void recvLoop() {
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+            } catch (Exception ignored) {
+            }
             byte[] buf = new byte[1500];
-            short[] pcm = new short[1500];
+            short[] pcm8k = new short[1500];
+            short[] pcm16k = new short[3000];
+            long rxPackets = 0;
+
             while (running) {
                 try {
                     DatagramPacket pkt = new DatagramPacket(buf, buf.length);
                     socket.receive(pkt);
-                    // Symmetric RTP: learn relay address if NAT rewrites port
-                    if (pkt.getAddress() != null && pkt.getPort() > 0) {
-                        remoteAddr = pkt.getAddress();
-                        remotePort = pkt.getPort();
-                    }
-                    if (hold) continue;
                     int len = pkt.getLength();
                     if (len <= 12) continue;
-                    int headerLen = 12 + ((buf[0] & 0x0F) * 4);
-                    if (len <= headerLen) continue;
+
+                    // Validate RTP version == 2
+                    int version = (buf[0] >> 6) & 0x03;
+                    if (version != 2) continue;
+
+                    int csrcCount = buf[0] & 0x0F;
+                    boolean hasExtension = (buf[0] & 0x10) != 0;
+                    boolean hasPadding = (buf[0] & 0x20) != 0;
                     int pt = buf[1] & 0x7F;
                     if (pt != 0 && pt != 8) continue;
-                    int samples = len - headerLen;
-                    for (int i = 0; i < samples; i++) {
-                        pcm[i] = (pt == 8) ? alawToLinear(buf[headerLen + i]) : ulawToLinear(buf[headerLen + i]);
+
+                    int headerLen = 12 + (csrcCount * 4);
+                    if (hasExtension) {
+                        if (len < headerLen + 4) continue;
+                        int extWords = ((buf[headerLen + 2] & 0xFF) << 8) | (buf[headerLen + 3] & 0xFF);
+                        headerLen += 4 + (extWords * 4);
                     }
-                    player.write(pcm, 0, samples);
+                    int payloadEnd = len;
+                    if (hasPadding) {
+                        int padLen = buf[len - 1] & 0xFF;
+                        payloadEnd = len - padLen;
+                    }
+                    if (payloadEnd <= headerLen) continue;
+
+                    // Symmetric RTP: learn real relay address from valid audio packet once
+                    if (!learnedSymmetric && pkt.getAddress() != null && pkt.getPort() > 0) {
+                        learnedSymmetric = true;
+                        remoteAddr = pkt.getAddress();
+                        remotePort = pkt.getPort();
+                        payloadType = pt;
+                        Log.d(TAG, "Symmetric RTP locked to " + remoteAddr.getHostAddress() + ":" + remotePort + " pt=" + pt);
+                    }
+
+                    rxPackets++;
+                    if (rxPackets == 1) {
+                        Log.d(TAG, "First RTP audio packet received (" + (payloadEnd - headerLen) + " bytes, pt=" + pt + ")");
+                    }
+
+                    if (hold || player == null) continue;
+                    int samples = payloadEnd - headerLen;
+                    if (samples > pcm8k.length) samples = pcm8k.length;
+                    for (int i = 0; i < samples; i++) {
+                        pcm8k[i] = (pt == 8)
+                            ? alawToLinear(buf[headerLen + i])
+                            : ulawToLinear(buf[headerLen + i]);
+                    }
+                    if (playRate == 16000) {
+                        for (int i = 0; i < samples; i++) {
+                            short cur = pcm8k[i];
+                            short next = (i + 1 < samples) ? pcm8k[i + 1] : cur;
+                            pcm16k[i * 2] = cur;
+                            pcm16k[i * 2 + 1] = (short) ((cur + next) / 2);
+                        }
+                        player.write(pcm16k, 0, samples * 2);
+                    } else {
+                        player.write(pcm8k, 0, samples);
+                    }
                 } catch (SocketTimeoutException ignored) {
                 } catch (Exception e) {
                     if (!running) break;
@@ -1920,16 +2311,25 @@ public class ProDialerSipEngine {
             new Thread(() -> {
                 try {
                     byte[] pkt = new byte[16];
-                    long ts = timestamp;
+                    long ts;
+                    synchronized (txLock) {
+                        ts = timestamp;
+                    }
                     for (int i = 0; i < 4; i++) {
+                        DatagramSocket sock = this.socket;
+                        InetAddress dst = this.remoteAddr;
+                        int dstPort = this.remotePort;
+                        if (!running || sock == null || sock.isClosed() || dst == null || dstPort <= 0) break;
                         boolean end = (i == 3);
-                        writeRtpHeader(pkt, dtmfPayloadType, i == 0, seq++, ts, ssrc);
-                        pkt[12] = (byte) event;
-                        pkt[13] = (byte) ((end ? 0x80 : 0x00) | 10);
-                        int dur = (i + 1) * 160;
-                        pkt[14] = (byte) ((dur >> 8) & 0xFF);
-                        pkt[15] = (byte) (dur & 0xFF);
-                        socket.send(new DatagramPacket(pkt, pkt.length, remoteAddr, remotePort));
+                        synchronized (txLock) {
+                            writeRtpHeader(pkt, dtmfPayloadType, i == 0, seq++, ts, ssrc);
+                            pkt[12] = (byte) event;
+                            pkt[13] = (byte) ((end ? 0x80 : 0x00) | 10);
+                            int dur = (i + 1) * 160;
+                            pkt[14] = (byte) ((dur >> 8) & 0xFF);
+                            pkt[15] = (byte) (dur & 0xFF);
+                            sock.send(new DatagramPacket(pkt, pkt.length, dst, dstPort));
+                        }
                         Thread.sleep(20);
                     }
                 } catch (Exception ignored) {
