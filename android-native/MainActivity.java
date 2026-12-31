@@ -1,9 +1,11 @@
 package com.prodialer;
 
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -15,6 +17,38 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    @SuppressWarnings("deprecation")
+    public static void wakeForIncomingCall(Context ctx) {
+        if (ctx == null) return;
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm != null && !pm.isInteractive()) {
+                PowerManager.WakeLock wl = pm.newWakeLock(
+                    PowerManager.FULL_WAKE_LOCK
+                        | PowerManager.ACQUIRE_CAUSES_WAKEUP
+                        | PowerManager.ON_AFTER_RELEASE,
+                    "prodialer:incoming_call_wake"
+                );
+                wl.setReferenceCounted(false);
+                wl.acquire(6000L);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean isAnyCallActive() {
+        try {
+            if (ProDialerInCallService.hasActiveOrRingingCall()) return true;
+        } catch (Exception ignored) {
+        }
+        try {
+            ProDialerSipEngine eng = ProDialerSipEngine.peekInstance();
+            if (eng != null && eng.hasActiveCall()) return true;
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ProDialerNativePlugin.class);
@@ -41,8 +75,10 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    @SuppressWarnings("deprecation")
     public void applyCallWakeFlags(Intent intent) {
-        boolean fromCall = intent != null && intent.getBooleanExtra(ProDialerInCallService.EXTRA_FROM_INCALL, false);
+        boolean fromCall = (intent != null && intent.getBooleanExtra(ProDialerInCallService.EXTRA_FROM_INCALL, false))
+            || isAnyCallActive();
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 setShowWhenLocked(fromCall);
@@ -89,6 +125,12 @@ public class MainActivity extends BridgeActivity {
             }
         } catch (Exception ignored) {
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        applyCallWakeFlags(getIntent());
     }
 
     @Override

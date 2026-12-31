@@ -1,5 +1,6 @@
 package com.prodialer;
 
+import android.app.ActivityOptions;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -18,6 +19,7 @@ import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
 import android.media.audiofx.NoiseSuppressor;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
@@ -75,7 +77,7 @@ public class ProDialerSipEngine {
     public static final String ACTION_SIP_DECLINE = "com.prodialer.SIP_ACTION_DECLINE";
     public static final String ACTION_SIP_HANGUP = "com.prodialer.SIP_ACTION_HANGUP";
     private static final int SIP_CALL_NOTIFICATION_ID = 2002;
-    private static final String SIP_CALL_CHANNEL_ID = "prodialer_call_ui_v1";
+    private static final String SIP_CALL_CHANNEL_ID = "prodialer_call_ui_v2";
 
     public static class SipAccountConfig {
         public final String id;
@@ -892,7 +894,11 @@ public class ProDialerSipEngine {
             audioState = "connecting";
         } else if (eng == null && active && (call.remoteRtpIp == null || call.remoteRtpIp.isEmpty() || call.remoteRtpPort <= 0)) {
             audioState = "no_audio";
-            if (failure == null || failure.isEmpty()) failure = "Remote SDP missing RTP address/port";
+            if (failure == null || failure.isEmpty()) {
+                failure = "Remote SDP missing RTP (sdp=" + call.lastRemoteSdpLen
+                    + "B, ip=" + (call.remoteRtpIp == null || call.remoteRtpIp.isEmpty() ? "none" : call.remoteRtpIp)
+                    + ", port=" + call.remoteRtpPort + ")";
+            }
         } else if (eng != null && !speakerReady) {
             audioState = "speaker_error";
             if (failure == null || failure.isEmpty()) failure = "Audio playback unavailable";
@@ -1055,6 +1061,20 @@ public class ProDialerSipEngine {
         });
     }
 
+    private Bundle buildBackgroundActivityOptions() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                ActivityOptions opts = ActivityOptions.makeBasic();
+                opts.setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                );
+                return opts.toBundle();
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
     private void ensureCallChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         try {
@@ -1063,12 +1083,14 @@ public class ProDialerSipEngine {
             if (nm.getNotificationChannel(SIP_CALL_CHANNEL_ID) != null) return;
             NotificationChannel ch = new NotificationChannel(
                 SIP_CALL_CHANNEL_ID,
-                "Calls",
+                "Incoming & Active Calls",
                 NotificationManager.IMPORTANCE_HIGH
             );
-            ch.setDescription("Incoming and active phone calls");
+            ch.setDescription("Full-screen incoming and active phone calls");
             ch.setSound(null, null);
-            ch.enableVibration(false);
+            ch.enableVibration(true);
+            ch.enableLights(true);
+            ch.setBypassDnd(true);
             ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             nm.createNotificationChannel(ch);
         } catch (Exception ignored) {
@@ -1084,8 +1106,9 @@ public class ProDialerSipEngine {
             String title = !call.remoteDisplayName.isEmpty()
                 ? call.remoteDisplayName
                 : (!call.remoteNumber.isEmpty() ? call.remoteNumber : "SIP Call");
+            boolean isRinging = "ringing".equals(call.phase);
             String subtitle;
-            if ("ringing".equals(call.phase)) {
+            if (isRinging) {
                 subtitle = "Incoming SIP call · " + call.session.config.shortLabel;
             } else if ("active".equals(call.phase)) {
                 subtitle = call.hold ? "SIP call on hold" : "Ongoing SIP call · " + call.session.config.shortLabel;
@@ -1105,22 +1128,26 @@ public class ProDialerSipEngine {
                 Intent.FLAG_ACTIVITY_SINGLE_TOP |
                 Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             );
-            PendingIntent fullPi = PendingIntent.getActivity(appContext, 4001, fullIntent, piFlags);
+            Bundle opts = buildBackgroundActivityOptions();
+            PendingIntent fullPi = (opts != null)
+                ? PendingIntent.getActivity(appContext, 4001, fullIntent, piFlags, opts)
+                : PendingIntent.getActivity(appContext, 4001, fullIntent, piFlags);
 
             NotificationCompat.Builder b = new NotificationCompat.Builder(appContext, SIP_CALL_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.sym_call_incoming)
                 .setColor(Color.parseColor("#2563EB"))
                 .setContentTitle(title)
                 .setContentText(subtitle)
+                .setTicker(title)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setOngoing(true)
-                .setOnlyAlertOnce(true)
+                .setOnlyAlertOnce(!isRinging)
                 .setContentIntent(fullPi)
-                .setFullScreenIntent(fullPi, "ringing".equals(call.phase));
+                .setFullScreenIntent(fullPi, isRinging);
 
-            if ("ringing".equals(call.phase)) {
+            if (isRinging) {
                 Intent dec = new Intent(appContext, ProDialerCallActionReceiver.class);
                 dec.setAction(ACTION_SIP_DECLINE);
                 Intent ans = new Intent(appContext, ProDialerCallActionReceiver.class);
@@ -1148,6 +1175,7 @@ public class ProDialerSipEngine {
 
     private void tryBringActivityToFront() {
         try {
+            MainActivity.wakeForIncomingCall(appContext);
             Intent open = new Intent(appContext, MainActivity.class);
             open.putExtra(ProDialerInCallService.EXTRA_FROM_INCALL, true);
             open.addFlags(
@@ -1155,7 +1183,12 @@ public class ProDialerSipEngine {
                 Intent.FLAG_ACTIVITY_SINGLE_TOP |
                 Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             );
-            appContext.startActivity(open);
+            Bundle opts = buildBackgroundActivityOptions();
+            if (opts != null) {
+                appContext.startActivity(open, opts);
+            } else {
+                appContext.startActivity(open);
+            }
         } catch (Exception ignored) {
         }
     }
@@ -1309,7 +1342,7 @@ public class ProDialerSipEngine {
         int prevTimeout = 0;
         try {
             prevTimeout = sock.getSoTimeout();
-            sock.setSoTimeout(650);
+            sock.setSoTimeout(1000);
         } catch (Exception ignored) {
         }
 
@@ -1353,7 +1386,7 @@ public class ProDialerSipEngine {
                     sock.send(new DatagramPacket(req, req.length, stunAddr, port));
 
                     byte[] respBuf = new byte[512];
-                    long deadline = System.currentTimeMillis() + 650L;
+                    long deadline = System.currentTimeMillis() + 1000L;
                     while (System.currentTimeMillis() < deadline) {
                         DatagramPacket resp = new DatagramPacket(respBuf, respBuf.length);
                         sock.receive(resp);
@@ -1506,6 +1539,7 @@ public class ProDialerSipEngine {
         volatile String failureReason = null;
         volatile long lastTxPackets = 0L;
         volatile long lastRxPackets = 0L;
+        volatile int lastRemoteSdpLen = 0;
         volatile boolean lastMicReady = true;
         volatile boolean lastSpeakerReady = true;
 
@@ -1990,7 +2024,7 @@ public class ProDialerSipEngine {
         }
 
         private void readUdpLoop() {
-            byte[] buf = new byte[8192];
+            byte[] buf = new byte[16384];
             while (running) {
                 try {
                     DatagramPacket pkt = new DatagramPacket(buf, buf.length);
@@ -2058,9 +2092,14 @@ public class ProDialerSipEngine {
 
         private void handleSipMessage(String raw) {
             int splitIdx = raw.indexOf("\r\n\r\n");
+            int sepLen = 4;
+            if (splitIdx < 0) {
+                splitIdx = raw.indexOf("\n\n");
+                sepLen = 2;
+            }
             String headerBlock = splitIdx >= 0 ? raw.substring(0, splitIdx) : raw;
-            String body = splitIdx >= 0 ? raw.substring(splitIdx + 4) : "";
-            String[] lines = headerBlock.split("\r\n");
+            String body = splitIdx >= 0 ? raw.substring(splitIdx + sepLen) : "";
+            String[] lines = headerBlock.split("\\r?\\n");
             if (lines.length == 0) return;
             String startLine = lines[0].trim();
 
@@ -2155,7 +2194,8 @@ public class ProDialerSipEngine {
                     if (!call.reInviteInFlight) {
                         call.phase = "connecting";
                     }
-                    if (code == 183 && body != null && !body.trim().isEmpty()) {
+                    // Many IPTSPs send early SDP in 180 Ringing or 183 Session Progress and omit it in 200 OK
+                    if ((code == 180 || code == 183) && body != null && body.toLowerCase(Locale.US).contains("m=audio")) {
                         applyRemoteSdp(call, body);
                         executor.execute(() -> startMedia(call));
                     }
@@ -2427,9 +2467,14 @@ public class ProDialerSipEngine {
     }
 
     private static void applyRemoteSdp(ActiveSipCall call, String sdp) {
-        if (call == null || sdp == null || sdp.isEmpty()) return;
+        if (call == null || sdp == null) return;
+        call.lastRemoteSdpLen = sdp.length();
+        if (sdp.trim().isEmpty()) return;
+
         String sessionIp = null;
         String mediaIp = null;
+        String originIp = null;
+        boolean sawZeroConnIp = false;
         boolean inAudioSection = false;
         int port = 0;
         int chosenPt = -1;
@@ -2439,41 +2484,58 @@ public class ProDialerSipEngine {
         List<String> offeredPts = new ArrayList<>();
         Map<String, String> rtpmapNames = new HashMap<>();
 
-        String[] lines = sdp.split("\r?\n");
+        Pattern audioPat = Pattern.compile("(?i)^m=audio\\s+(\\d+)\\s+\\S+\\s+(.+)$");
+        Pattern connPat = Pattern.compile("(?i)^c=IN\\s+IP4\\s+(\\S+)");
+        Pattern origPat = Pattern.compile("(?i)^o=.*\\sIN\\s+IP4\\s+(\\S+)");
+
+        String[] lines = sdp.split("\\r?\\n");
         for (String raw : lines) {
             String line = raw.trim();
-            if (line.startsWith("m=")) {
-                inAudioSection = line.startsWith("m=audio ");
+            if (line.regionMatches(true, 0, "m=", 0, 2)) {
+                Matcher am = audioPat.matcher(line);
+                inAudioSection = am.matches();
                 if (inAudioSection) {
                     offeredPts.clear();
-                    String[] tok = line.split("\\s+");
-                    if (tok.length >= 4) {
-                        try {
-                            port = Integer.parseInt(tok[1]);
-                        } catch (Exception ignored) {
-                        }
-                        for (int i = 3; i < tok.length; i++) {
-                            offeredPts.add(tok[i]);
-                            if (chosenPt < 0) {
-                                if ("0".equals(tok[i])) chosenPt = 0;
-                                else if ("8".equals(tok[i])) chosenPt = 8;
-                            }
+                    try {
+                        port = Integer.parseInt(am.group(1));
+                    } catch (Exception ignored) {
+                    }
+                    String[] tok = am.group(2).trim().split("\\s+");
+                    for (String t : tok) {
+                        if (t.isEmpty()) continue;
+                        offeredPts.add(t);
+                        if (chosenPt < 0) {
+                            if ("0".equals(t)) chosenPt = 0;
+                            else if ("8".equals(t)) chosenPt = 8;
                         }
                     }
                 }
-            } else if (line.startsWith("c=IN IP4 ")) {
-                String candidate = line.substring(9).trim();
-                int slash = candidate.indexOf('/');
-                if (slash > 0) candidate = candidate.substring(0, slash).trim();
-                if (!candidate.isEmpty() && !"0.0.0.0".equals(candidate)) {
-                    if (inAudioSection) mediaIp = candidate;
-                    else sessionIp = candidate;
+            } else if (line.regionMatches(true, 0, "c=", 0, 2)) {
+                Matcher cm = connPat.matcher(line);
+                if (cm.find()) {
+                    String candidate = cm.group(1).trim();
+                    int slash = candidate.indexOf('/');
+                    if (slash > 0) candidate = candidate.substring(0, slash).trim();
+                    if ("0.0.0.0".equals(candidate)) {
+                        sawZeroConnIp = true;
+                    } else if (!candidate.isEmpty()) {
+                        if (inAudioSection) mediaIp = candidate;
+                        else sessionIp = candidate;
+                    }
                 }
-            } else if (line.equals("a=sendonly") || line.equals("a=recvonly") || line.equals("a=inactive") || line.equals("a=sendrecv")) {
-                String d = line.substring(2);
+            } else if (line.regionMatches(true, 0, "o=", 0, 2)) {
+                Matcher om = origPat.matcher(line);
+                if (om.find()) {
+                    String candidate = om.group(1).trim();
+                    if (!candidate.isEmpty() && !"0.0.0.0".equals(candidate) && !"127.0.0.1".equals(candidate)) {
+                        originIp = candidate;
+                    }
+                }
+            } else if (line.equalsIgnoreCase("a=sendonly") || line.equalsIgnoreCase("a=recvonly") || line.equalsIgnoreCase("a=inactive") || line.equalsIgnoreCase("a=sendrecv")) {
+                String d = line.substring(2).toLowerCase(Locale.US);
                 if (inAudioSection) mediaDir = d;
                 else sessionDir = d;
-            } else if (inAudioSection && line.startsWith("a=rtpmap:")) {
+            } else if (inAudioSection && line.regionMatches(true, 0, "a=rtpmap:", 0, 9)) {
                 try {
                     String after = line.substring(9).trim();
                     String[] p = after.split("\\s+", 2);
@@ -2509,10 +2571,18 @@ public class ProDialerSipEngine {
             call.offeredCodecs = codecList.toString();
         }
 
-        String finalIp = mediaIp != null ? mediaIp : sessionIp;
+        String finalIp = mediaIp != null ? mediaIp : (sessionIp != null ? sessionIp : originIp);
+        // Some IPTSP SBCs send c=IN IP4 0.0.0.0 with a valid port expecting symmetric RTP to the signaling host
+        if ((finalIp == null || finalIp.isEmpty()) && sawZeroConnIp && port > 0 && call.session.serverAddr != null) {
+            finalIp = call.session.serverAddr.getHostAddress();
+            Log.w(TAG, "SDP had c=0.0.0.0; falling back to SIP server IP " + finalIp + " for symmetric RTP");
+        }
         if (finalIp != null && !finalIp.isEmpty()) call.remoteRtpIp = finalIp;
         if (port > 0) call.remoteRtpPort = port;
         call.remoteMediaDirection = mediaDir != null ? mediaDir : sessionDir;
+
+        Log.d(TAG, "Parsed remote SDP (" + sdp.length() + "B): ip=" + call.remoteRtpIp
+            + " port=" + call.remoteRtpPort + " dir=" + call.remoteMediaDirection + " codecs=[" + call.offeredCodecs + "]");
 
         if (!offeredPts.isEmpty() && port > 0) {
             if (chosenPt == 0 || chosenPt == 8) {

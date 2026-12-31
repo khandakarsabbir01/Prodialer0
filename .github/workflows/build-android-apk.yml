@@ -267,6 +267,21 @@ jobs:
           if '<action android:name="android.intent.action.CALL_BUTTON"' not in text and "</activity>" in text:
               text = text.replace("</activity>", tel_filter + "\n        </activity>", 1)
 
+          # Ensure MainActivity can wake screen and show full-screen over the lock screen on incoming calls
+          import re
+          def patch_main_activity(m):
+              tag = m.group(0)
+              for attr in [
+                  'android:showWhenLocked="true"',
+                  'android:turnScreenOn="true"',
+                  'android:showForAllUsers="true"',
+              ]:
+                  key = attr.split('=')[0]
+                  if key not in tag:
+                      tag = tag[:-1] + f'\n            {attr}>'
+              return tag
+          text = re.sub(r'<activity\b[^>]*android:name="[^"]*MainActivity"[^>]*>', patch_main_activity, text, count=1)
+
           incall_service = """
               <service
                   android:name=".ProDialerInCallService"

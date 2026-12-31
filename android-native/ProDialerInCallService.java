@@ -1,5 +1,6 @@
 package com.prodialer;
 
+import android.app.ActivityOptions;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -9,6 +10,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.telecom.Call;
@@ -28,7 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class ProDialerInCallService extends InCallService {
 
-    public static final String CHANNEL_ID = "prodialer_call_ui_v1";
+    public static final String CHANNEL_ID = "prodialer_call_ui_v2";
     public static final int CALL_NOTIFICATION_ID = 2001;
     public static final String EXTRA_FROM_INCALL = "prodialer_from_incall";
 
@@ -105,6 +107,13 @@ public class ProDialerInCallService extends InCallService {
 
     public static CallSnapshot getLatestSnapshot() {
         return latestSnapshot;
+    }
+
+    public static boolean hasActiveOrRingingCall() {
+        Call c = primaryCall;
+        if (c == null) return false;
+        int st = getCallStateSafe(c);
+        return st != Call.STATE_DISCONNECTED && st != Call.STATE_DISCONNECTING;
     }
 
     public static boolean answerCurrentCall() {
@@ -303,10 +312,12 @@ public class ProDialerInCallService extends InCallService {
         } catch (Exception ignored) {
         }
 
+        if (state == Call.STATE_RINGING) {
+            MainActivity.wakeForIncomingCall(this);
+        }
         updateNotificationAndEmit(call, state);
 
-        // Safely bring ProDialer to the foreground for outgoing calls or unlocked active screens.
-        // For incoming calls, the high-priority FullScreenIntent notification handles lock-screen wake.
+        // Bring ProDialer straight to the foreground full-screen for ringing & outgoing calls.
         if (state == Call.STATE_DIALING || state == Call.STATE_CONNECTING || state == Call.STATE_RINGING) {
             tryLaunchInCallActivity();
         }
@@ -525,17 +536,36 @@ public class ProDialerInCallService extends InCallService {
         });
     }
 
+    private Bundle buildBackgroundActivityOptions() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                ActivityOptions opts = ActivityOptions.makeBasic();
+                opts.setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                );
+                return opts.toBundle();
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
     private void tryLaunchInCallActivity() {
         try {
+            MainActivity.wakeForIncomingCall(this);
             Intent intent = new Intent(this, MainActivity.class);
             intent.putExtra(EXTRA_FROM_INCALL, true);
             intent.addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK |
                 Intent.FLAG_ACTIVITY_SINGLE_TOP |
-                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT |
-                Intent.FLAG_ACTIVITY_NO_USER_ACTION
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             );
-            startActivity(intent);
+            Bundle opts = buildBackgroundActivityOptions();
+            if (opts != null) {
+                startActivity(intent, opts);
+            } else {
+                startActivity(intent);
+            }
         } catch (Exception ignored) {
         }
     }
@@ -549,13 +579,15 @@ public class ProDialerInCallService extends InCallService {
             if (existing != null) return;
             NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
-                "Calls",
+                "Incoming & Active Calls",
                 NotificationManager.IMPORTANCE_HIGH
             );
-            channel.setDescription("Incoming and active phone calls");
+            channel.setDescription("Full-screen incoming and active phone calls");
             // System Telecom handles ringtone audio so keep channel silent to avoid double-ringing.
             channel.setSound(null, null);
-            channel.enableVibration(false);
+            channel.enableVibration(true);
+            channel.enableLights(true);
+            channel.setBypassDnd(true);
             channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             nm.createNotificationChannel(channel);
         } catch (Exception ignored) {
@@ -572,7 +604,8 @@ public class ProDialerInCallService extends InCallService {
             String name = extractDisplayName(call);
             String title = !name.isEmpty() ? name : (!number.isEmpty() ? number : "Phone Call");
             String subtitle;
-            if (state == Call.STATE_RINGING) {
+            boolean isRinging = (state == Call.STATE_RINGING);
+            if (isRinging) {
                 subtitle = !name.isEmpty() && !number.isEmpty() ? "Incoming call · " + number : "Incoming call";
             } else if (state == Call.STATE_ACTIVE) {
                 subtitle = "Ongoing call";
@@ -594,22 +627,26 @@ public class ProDialerInCallService extends InCallService {
                 Intent.FLAG_ACTIVITY_SINGLE_TOP |
                 Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             );
-            PendingIntent fullPi = PendingIntent.getActivity(this, 3001, fullIntent, piFlags);
+            Bundle opts = buildBackgroundActivityOptions();
+            PendingIntent fullPi = (opts != null)
+                ? PendingIntent.getActivity(this, 3001, fullIntent, piFlags, opts)
+                : PendingIntent.getActivity(this, 3001, fullIntent, piFlags);
 
             NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.sym_call_incoming)
                 .setColor(Color.parseColor("#2563EB"))
                 .setContentTitle(title)
                 .setContentText(subtitle)
+                .setTicker(title)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setOngoing(true)
-                .setOnlyAlertOnce(true)
+                .setOnlyAlertOnce(!isRinging)
                 .setContentIntent(fullPi)
-                .setFullScreenIntent(fullPi, state == Call.STATE_RINGING);
+                .setFullScreenIntent(fullPi, isRinging);
 
-            if (state == Call.STATE_RINGING) {
+            if (isRinging) {
                 Intent declineIntent = new Intent(this, ProDialerCallActionReceiver.class);
                 declineIntent.setAction(ACTION_DECLINE);
                 PendingIntent declinePi = PendingIntent.getBroadcast(this, 3002, declineIntent, piFlags);

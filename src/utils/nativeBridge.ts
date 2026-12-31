@@ -12,6 +12,7 @@ export interface NativePermissionStatus {
   notifications: boolean;
   batteryUnrestricted: boolean;
   overlayPopups: boolean;
+  fullScreenIntent?: boolean;
   isDefaultDialer: boolean;
 }
 

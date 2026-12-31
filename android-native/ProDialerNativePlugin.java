@@ -292,6 +292,20 @@ public class ProDialerNativePlugin extends Plugin {
         }
     }
 
+    private boolean canUseFullScreenIntentSafe() {
+        Context ctx = getContext();
+        if (ctx == null) return false;
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                return nm != null && nm.canUseFullScreenIntent();
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private JSObject buildStatusObject() {
         JSObject res = new JSObject();
         res.put("contacts", hasPerm(Manifest.permission.READ_CONTACTS));
@@ -305,6 +319,7 @@ public class ProDialerNativePlugin extends Plugin {
         res.put("notifications", hasNotificationPerm());
         res.put("batteryUnrestricted", isBatteryUnrestricted());
         res.put("overlayPopups", canDrawOverlaysSafe());
+        res.put("fullScreenIntent", canUseFullScreenIntentSafe());
         res.put("isDefaultDialer", isDefaultDialerInternal());
         return res;
     }
@@ -503,9 +518,18 @@ public class ProDialerNativePlugin extends Plugin {
         String pkg = getContext().getPackageName();
         boolean opened = false;
 
+        // Android 14+ (API 34+): Full-screen incoming call permission is required to pop up full-screen
+        if (Build.VERSION.SDK_INT >= 34 && !canUseFullScreenIntentSafe()) {
+            Intent fsi = new Intent(
+                Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                Uri.parse("package:" + pkg)
+            );
+            opened = tryStartActivity(fsi);
+        }
+
         // First try Xiaomi/MIUI/HyperOS permission editor (has Lock Screen & Background Pop-ups toggles)
         String mfr = Build.MANUFACTURER != null ? Build.MANUFACTURER.toLowerCase(Locale.US) : "";
-        if (!canDrawOverlaysSafe()) {
+        if (!opened && !canDrawOverlaysSafe()) {
             Intent overlay = new Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:" + pkg)
@@ -529,6 +553,7 @@ public class ProDialerNativePlugin extends Plugin {
         JSObject res = new JSObject();
         res.put("opened", opened);
         res.put("overlayPopups", canDrawOverlaysSafe());
+        res.put("fullScreenIntent", canUseFullScreenIntentSafe());
         call.resolve(res);
     }
 
