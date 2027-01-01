@@ -1715,6 +1715,8 @@ public class ProDialerNativePlugin extends Plugin {
                 }
             }
             ProDialerSipEngine.getInstance(ctx).configureAccounts(configs);
+            ProDialerSipKeepAliveService.saveAccountsJson(ctx, arr != null ? arr.toString() : "[]");
+            ProDialerSipKeepAliveService.syncServiceState(ctx, !configs.isEmpty());
             JSObject res = new JSObject();
             res.put("ok", true);
             res.put("count", configs.size());

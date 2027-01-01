@@ -79,6 +79,8 @@ jobs:
           cp android-native/ProDialerInCallService.java "$JAVA_DIR/ProDialerInCallService.java"
           cp android-native/ProDialerCallActionReceiver.java "$JAVA_DIR/ProDialerCallActionReceiver.java"
           cp android-native/ProDialerSipEngine.java "$JAVA_DIR/ProDialerSipEngine.java"
+          cp android-native/ProDialerSipKeepAliveService.java "$JAVA_DIR/ProDialerSipKeepAliveService.java"
+          cp android-native/ProDialerBootReceiver.java "$JAVA_DIR/ProDialerBootReceiver.java"
           ls -la "$JAVA_DIR"
 
       - name: Configure ProDialer icons, version, and Android permissions
@@ -193,6 +195,7 @@ jobs:
               "android.permission.USE_FULL_SCREEN_INTENT",
               "android.permission.WAKE_LOCK",
               "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
               "android.permission.RECEIVE_BOOT_COMPLETED",
               "android.permission.BLUETOOTH_CONNECT",
               "android.permission.MANAGE_OWN_CALLS",
@@ -301,6 +304,28 @@ jobs:
 
           if "ProDialerInCallService" not in text and "</application>" in text:
               text = text.replace("</application>", incall_service + "\n    </application>", 1)
+
+          sip_service = """
+              <service
+                  android:name=".ProDialerSipKeepAliveService"
+                  android:exported="false"
+                  android:stopWithTask="false"
+                  android:foregroundServiceType="specialUse">
+                  <property
+                      android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                      android:value="sip_voip_registration" />
+              </service>
+              <receiver
+                  android:name=".ProDialerBootReceiver"
+                  android:exported="true">
+                  <intent-filter>
+                      <action android:name="android.intent.action.BOOT_COMPLETED" />
+                      <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                  </intent-filter>
+              </receiver>"""
+
+          if "ProDialerSipKeepAliveService" not in text and "</application>" in text:
+              text = text.replace("</application>", sip_service + "\n    </application>", 1)
 
           manifest_path.write_text(text, encoding="utf-8")
           PY

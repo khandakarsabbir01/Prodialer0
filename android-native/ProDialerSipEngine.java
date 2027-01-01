@@ -17,12 +17,17 @@ import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.media.ToneGenerator;
 import android.media.audiofx.AcousticEchoCanceler;
 import android.media.audiofx.NoiseSuppressor;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.Process;
 import android.util.Log;
 import androidx.core.app.NotificationCompat;
@@ -294,11 +299,14 @@ public class ProDialerSipEngine {
     private volatile SipCallSnapshot latestSnapshot = null;
     private RtpMediaEngine mediaEngine = null;
     private AudioFocusRequest audioFocusRequest = null;
+    private volatile Ringtone incomingRingtone = null;
+    private volatile ToneGenerator ringbackTone = null;
+    private PowerManager.WakeLock incomingWakeLock = null;
 
     private ProDialerSipEngine(Context context) {
         this.appContext = context.getApplicationContext();
         ensureCallChannel();
-        scheduler.scheduleAtFixedRate(this::tickMaintenance, 25, 25, TimeUnit.SECONDS);
+        scheduler.scheduleAtFixedRate(this::tickMaintenance, 20, 20, TimeUnit.SECONDS);
         scheduler.scheduleAtFixedRate(this::tickCallTelemetry, 2, 2, TimeUnit.SECONDS);
     }
 
@@ -323,6 +331,9 @@ public class ProDialerSipEngine {
 
     public void shutdown() {
         try {
+            stopIncomingRingtone();
+            stopOutgoingRingback();
+            releaseIncomingWakeLock();
             hangupCall();
             for (SipAccountSession s : sessions.values()) {
                 s.close();
@@ -469,6 +480,8 @@ public class ProDialerSipEngine {
     public boolean answerIncomingCall() {
         ActiveSipCall call = activeCall;
         if (call == null || !"ringing".equals(call.phase)) return false;
+        stopIncomingRingtone();
+        releaseIncomingWakeLock();
         executor.execute(() -> {
             try {
                 if (call.toTag == null || call.toTag.isEmpty()) {
@@ -494,6 +507,9 @@ public class ProDialerSipEngine {
     public boolean rejectIncomingCall() {
         ActiveSipCall call = activeCall;
         if (call == null) return false;
+        stopIncomingRingtone();
+        stopOutgoingRingback();
+        releaseIncomingWakeLock();
         executor.execute(() -> {
             try {
                 if ("ringing".equals(call.phase)) {
@@ -511,6 +527,9 @@ public class ProDialerSipEngine {
     public boolean hangupCall() {
         ActiveSipCall call = activeCall;
         if (call == null) return false;
+        stopIncomingRingtone();
+        stopOutgoingRingback();
+        releaseIncomingWakeLock();
         executor.execute(() -> {
             try {
                 hangupInternal(call);
@@ -990,6 +1009,9 @@ public class ProDialerSipEngine {
 
     private void cleanupCall(ActiveSipCall call, String error) {
         if (call == null) return;
+        stopIncomingRingtone();
+        stopOutgoingRingback();
+        releaseIncomingWakeLock();
         // Capture final RTP telemetry BEFORE shutting down mediaEngine
         SipCallSnapshot ended = buildSnapshot(call, false, error);
         if (activeCall == call) {
@@ -1273,6 +1295,90 @@ public class ProDialerSipEngine {
         }
     }
 
+    private void acquireIncomingWakeLock() {
+        try {
+            PowerManager pm = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
+            if (pm == null) return;
+            if (incomingWakeLock == null) {
+                incomingWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "prodialer:sip_incoming");
+                incomingWakeLock.setReferenceCounted(false);
+            }
+            incomingWakeLock.acquire(15000L);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseIncomingWakeLock() {
+        try {
+            if (incomingWakeLock != null && incomingWakeLock.isHeld()) {
+                incomingWakeLock.release();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void startIncomingRingtone() {
+        mainHandler.post(() -> {
+            try {
+                stopIncomingRingtone();
+                Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+                if (uri == null) return;
+                Ringtone rt = RingtoneManager.getRingtone(appContext, uri);
+                if (rt == null) return;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    rt.setAudioAttributes(
+                        new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    );
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    rt.setLooping(true);
+                }
+                rt.play();
+                incomingRingtone = rt;
+            } catch (Exception e) {
+                Log.w(TAG, "startIncomingRingtone failed: " + e.getMessage());
+            }
+        });
+    }
+
+    private void stopIncomingRingtone() {
+        mainHandler.post(() -> {
+            try {
+                Ringtone rt = incomingRingtone;
+                incomingRingtone = null;
+                if (rt != null && rt.isPlaying()) {
+                    rt.stop();
+                }
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private void startOutgoingRingback() {
+        try {
+            if (ringbackTone != null) return;
+            ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_VOICE_CALL, 55);
+            tg.startTone(ToneGenerator.TONE_SUP_RINGTONE);
+            ringbackTone = tg;
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void stopOutgoingRingback() {
+        try {
+            ToneGenerator tg = ringbackTone;
+            ringbackTone = null;
+            if (tg != null) {
+                tg.stopTone();
+                tg.release();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private void tryBringActivityToFront() {
         bringActivityToFrontOnce();
         mainHandler.postDelayed(() -> {
@@ -1281,6 +1387,12 @@ public class ProDialerSipEngine {
                 bringActivityToFrontOnce();
             }
         }, 250L);
+        mainHandler.postDelayed(() -> {
+            ActiveSipCall c = activeCall;
+            if (c != null && "ringing".equals(c.phase)) {
+                bringActivityToFrontOnce();
+            }
+        }, 700L);
     }
 
     private DatagramSocket allocateLocalRtpSocket() {
@@ -1696,6 +1808,8 @@ public class ProDialerSipEngine {
         private final String regCallId = UUID.randomUUID().toString();
         private final String regFromTag = randomHex(8);
         private volatile boolean regAuthRetried = false;
+        private volatile boolean sentWithPublicContact = false;
+        private volatile boolean natContactRefreshed = false;
         private final Object sendLock = new Object();
 
         SipAccountSession(SipAccountConfig config) {
@@ -1838,7 +1952,9 @@ public class ProDialerSipEngine {
             String transport = "TCP".equals(config.transport) ? "TCP" : "UDP";
             String reqUri = "sip:" + config.domain;
             String aor = "sip:" + config.username + "@" + config.domain;
-            String contact = "<sip:" + config.username + "@" + getLocalIp() + ":" + getContactPort()
+            String contactIp = getLocalIp();
+            sentWithPublicContact = (publicIp != null && !publicIp.isEmpty());
+            String contact = "<sip:" + config.username + "@" + contactIp + ":" + getContactPort()
                 + ";transport=" + transport.toLowerCase(Locale.US) + ">";
 
             StringBuilder sb = new StringBuilder();
@@ -2281,6 +2397,11 @@ public class ProDialerSipEngine {
                 ActiveSipCall call = activeCall;
                 String callId = headers.get("call-id");
                 if (call == null || !call.callId.equals(callId)) return;
+                // Strictly ignore stale responses from a previous CSeq (e.g. pre-auth 401/407 INVITE)
+                if (respCSeq > 0 && call.inviteCSeq > 0 && respCSeq != call.inviteCSeq) {
+                    Log.d(TAG, "Ignoring stale INVITE response " + code + " cseq=" + respCSeq + " != " + call.inviteCSeq);
+                    return;
+                }
 
                 String toTag = extractTag(headers.get("to"));
                 if (toTag != null && !toTag.isEmpty() && !call.reInviteInFlight) call.toTag = toTag;
@@ -2294,13 +2415,17 @@ public class ProDialerSipEngine {
                 }
 
                 if (code == 100 || code == 180 || code == 183) {
-                    if (!call.reInviteInFlight) {
+                    if (!call.reInviteInFlight && !"active".equals(call.phase)) {
                         call.phase = "connecting";
                     }
                     // Many IPTSPs send early SDP in 180 Ringing or 183 Session Progress and omit it in 200 OK
                     if ((code == 180 || code == 183) && body != null && body.toLowerCase(Locale.US).contains("m=audio")) {
+                        stopOutgoingRingback();
                         applyRemoteSdp(call, body);
                         executor.execute(() -> startMedia(call));
+                    } else if (code == 180 && "outgoing".equals(call.direction) && !"active".equals(call.phase)) {
+                        // No early media SDP yet — play local ringback so caller hears ringing
+                        startOutgoingRingback();
                     }
                     postCallNotification(call);
                     emitCallSnapshot(call, null);
@@ -2327,6 +2452,7 @@ public class ProDialerSipEngine {
                 } else if (code >= 200 && code < 300) {
                     boolean wasReInvite = call.reInviteInFlight;
                     call.reInviteInFlight = false;
+                    stopOutgoingRingback();
                     try {
                         if (body != null && !body.trim().isEmpty()) {
                             applyRemoteSdp(call, body);
@@ -2372,6 +2498,15 @@ public class ProDialerSipEngine {
                     }
                 }
                 emitRegEvent(new RegistrationEvent(config.id, "registered", latency, code, null));
+                // If we registered with a private IP and just learned our public NAT IP:port via Via received/rport,
+                // immediately re-REGISTER once so the server can route incoming INVITEs to us reliably!
+                if (!sentWithPublicContact && !natContactRefreshed
+                    && publicIp != null && !publicIp.isEmpty()
+                    && !publicIp.equals(localIp)) {
+                    natContactRefreshed = true;
+                    Log.d(TAG, "Re-registering with discovered public Contact " + publicIp + ":" + getContactPort());
+                    executor.execute(this::triggerRegister);
+                }
             } else if (code == 423) {
                 // Interval Too Brief: adjust Expires to Min-Expires and retry cleanly
                 int minExp = 300;
@@ -2500,7 +2635,10 @@ public class ProDialerSipEngine {
                     // Pre-discover STUN on background thread so answering 200 OK is instant
                     executor.execute(() -> discoverStunForCall(call));
 
+                    acquireIncomingWakeLock();
+                    MainActivity.wakeForIncomingCall(appContext);
                     sendSimpleResponseForInvite(call, 180, "Ringing");
+                    startIncomingRingtone();
                     postCallNotification(call);
                     emitCallSnapshot(call, null);
                     tryBringActivityToFront();
