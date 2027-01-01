@@ -5,6 +5,8 @@ export interface CountryDialCode {
   flag: string;
 }
 
+import { detectIptspFromNumber } from '../utils/bdIptspMatcher';
+
 // Comprehensive worldwide ITU-T E.164 country & territory calling codes
 export const COUNTRY_CODES: CountryDialCode[] = [
   { code: '+880', iso: 'BD', name: 'Bangladesh', flag: '🇧🇩' },
@@ -356,47 +358,36 @@ export function detectBangladeshOperator(raw: string): BdOperatorInfo | null {
     if (mobileMap[p3]) return mobileMap[p3];
   }
 
-  // IP Telephony / IPTSP (096xx prefixes used across Bangladesh)
-  const ipMap: Record<string, string> = {
-    '09601': 'BTCL IP',
-    '09602': 'RanksTel IP',
-    '09604': 'Agni IP',
-    '09606': 'AmberIT IP',
-    '09609': 'DhakaCom / IP',
-    '09610': 'Link3 IP',
-    '09611': 'RanksTel IP',
-    '09612': 'MetroNet / IP',
-    '09613': 'Aamra / IP',
-    '09614': 'ICC IP',
-    '09617': 'AmberIT IP',
-    '09638': 'Brilliant IP',
-    '09639': 'AmarIP / IPTSP',
-    '09640': 'BTCL IP',
-    '09642': 'BDCOM IP',
-    '09643': 'FusionNet IP',
-    '09644': 'Circle / IPTSP',
-    '09646': 'Carnival / IPTSP',
-    '09666': 'BD IP Telephony (09666)',
-    '09677': 'Nextel / IPTSP',
-    '09678': 'KS Network / IPTSP',
-    '09696': 'Alap (BTCL IP)',
-    '09697': 'BTCL IP',
-  };
-  if (local.length >= 5) {
-    const p5 = local.slice(0, 5);
-    if (ipMap[p5]) {
+  // IP Telephony / IPTSP (096xx prefixes via canonical bdIptspDatabase.json)
+  if (local.startsWith('096')) {
+    const match = detectIptspFromNumber(local);
+    if (match.status === 'matched' && match.operator) {
       return {
-        name: `${ipMap[p5]} · ${p5}`,
-        shortName: 'IP',
+        name: `${match.operator.companyName} · ${match.matchedPrefix}`,
+        shortName: 'IPTSP',
         category: 'ip',
         colorClass: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300',
       };
     }
-  }
-  if (local.startsWith('096')) {
+    if (match.status === 'ambiguous') {
+      return {
+        name: `Ambiguous Operator · ${match.matchedPrefix}`,
+        shortName: 'IPTSP',
+        category: 'ip',
+        colorClass: 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
+      };
+    }
+    if (match.status === 'unknown_iptsp') {
+      return {
+        name: `Unknown Operator · ${match.matchedPrefix}`,
+        shortName: 'IPTSP',
+        category: 'ip',
+        colorClass: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
+      };
+    }
     return {
       name: 'Bangladesh IP Telephony (IPTSP)',
-      shortName: 'IP',
+      shortName: 'IPTSP',
       category: 'ip',
       colorClass: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300',
     };

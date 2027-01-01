@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import {
+  AlertTriangle,
   ChevronDown,
   ClipboardPaste,
   Delete,
@@ -38,6 +39,11 @@ import {
   toComparableDigits,
 } from '../data/countryCodes';
 import { isNativeAndroid, nativeReadClipboard } from '../utils/nativeBridge';
+import {
+  detectIptspFromNumber,
+  getOperatorBadgeGradient,
+  getOperatorMonogram,
+} from '../utils/bdIptspMatcher';
 
 interface DialerViewProps {
   t: Translations;
@@ -84,6 +90,7 @@ const KEYPAD_KEYS = [
 
 export function DialerView({
   t,
+  lang,
   dialNumber,
   onDialNumberChange,
   onSelectAccount,
@@ -231,6 +238,12 @@ export function DialerView({
   // Auto-detect Bangladesh mobile SIM, IP telephony (096xx), PSTN landline, or hotline
   const detectedOperator = useMemo(
     () => detectBangladeshOperator(dialNumber),
+    [dialNumber]
+  );
+
+  // Rich Bangladesh IPTSP identification (supports +880, 880, 096xx)
+  const iptspMatch = useMemo(
+    () => detectIptspFromNumber(dialNumber),
     [dialNumber]
   );
 
@@ -504,7 +517,7 @@ export function DialerView({
 
           {/* Live Operator & Exact Saved Contact Floating Banner */}
           <div className="min-h-[26px] flex flex-wrap items-center justify-center gap-1.5 mt-1">
-            {detectedOperator && (
+            {detectedOperator && iptspMatch.status === 'none' && (
               <span
                 className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${detectedOperator.colorClass}`}
               >
@@ -523,6 +536,62 @@ export function DialerView({
               </span>
             )}
           </div>
+
+          {/* Rich Bangladesh IPTSP Operator Information Card */}
+          {iptspMatch.status !== 'none' && (
+            <div className="pd-glass pd-animate-in mt-2 w-full max-w-[340px] rounded-2xl p-3 text-left border border-blue-500/25 dark:border-blue-400/20">
+              <div className="flex items-start gap-2.5">
+                <div
+                  className={`w-9 h-9 rounded-xl bg-gradient-to-br ${
+                    iptspMatch.status === 'matched' && iptspMatch.operator
+                      ? getOperatorBadgeGradient(iptspMatch.operator.companyId)
+                      : iptspMatch.status === 'ambiguous'
+                      ? 'from-amber-500 to-orange-500'
+                      : 'from-slate-500 to-slate-600'
+                  } text-white text-[11px] font-bold flex items-center justify-center shrink-0 shadow-sm`}
+                >
+                  {iptspMatch.status === 'matched' && iptspMatch.operator ? (
+                    getOperatorMonogram(iptspMatch.operator.companyName)
+                  ) : (
+                    <AlertTriangle className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#0B1526] dark:text-white truncate">
+                      {iptspMatch.status === 'matched' && iptspMatch.operator
+                        ? iptspMatch.operator.companyName
+                        : iptspMatch.status === 'ambiguous'
+                        ? lang === 'bn'
+                          ? 'একাধিক অপারেটর (অস্পষ্ট)'
+                          : 'Ambiguous Operator'
+                        : lang === 'bn'
+                        ? 'অজানা অপারেটর'
+                        : 'Unknown Operator'}
+                    </span>
+                    {iptspMatch.matchedPrefix && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-[var(--pd-accent)]/12 text-[var(--pd-accent)] dark:text-blue-300 font-mono text-[10px] font-bold shrink-0">
+                        {iptspMatch.matchedPrefix}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-[#52647D] dark:text-[#94A3B8] truncate">
+                    {iptspMatch.status === 'matched' && iptspMatch.operator
+                      ? `${iptspMatch.operator.brandName} · ${iptspMatch.operatorType}`
+                      : iptspMatch.operatorType}
+                  </div>
+                  <div className="text-[10px] font-mono text-[#64748B] dark:text-[#94A3B8] truncate">
+                    {lang === 'bn' ? 'নম্বর' : 'Number'}: {iptspMatch.normalizedNumber}
+                  </div>
+                  {iptspMatch.portabilityWarning && (
+                    <div className="text-[10px] leading-snug text-amber-700 dark:text-amber-300 pt-0.5">
+                      {iptspMatch.portabilityWarning}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Floating partial saved contact suggestion right below the dialed number */}
           {!exactContactMatch && dialNumber && matchingContacts.length > 0 && (

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   Mail,
   MessageSquare,
@@ -8,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Star,
   Trash2,
   X,
@@ -20,6 +22,13 @@ import type {
 } from '../types/prodialer';
 import type { Translations } from '../data/i18n';
 import { formatDuration, formatTimeShort, getInitials, normalizePhone } from '../utils/format';
+import {
+  detectIptspFromNumber,
+  getOperatorBadgeGradient,
+  getOperatorMonogram,
+  getVerificationLabel,
+} from '../utils/bdIptspMatcher';
+import { detectBangladeshOperator } from '../data/countryCodes';
 
 interface ContactsViewProps {
   t: Translations;
@@ -491,6 +500,116 @@ export function ContactsView({
                   </div>
                 )}
               </div>
+
+              {/* Operator Information Section */}
+              {(() => {
+                const iptsp = detectIptspFromNumber(selectedContact.phone);
+                const bdOp = detectBangladeshOperator(selectedContact.phone);
+                if (iptsp.status === 'none' && !bdOp) return null;
+                const verInfo =
+                  iptsp.status === 'matched' && iptsp.operator
+                    ? getVerificationLabel(iptsp.operator.verificationStatus, 'en')
+                    : null;
+                return (
+                  <div className="rounded-2xl bg-[#F4F7FB]/85 dark:bg-[#0B1526]/55 border border-[#D8E2EE] dark:border-[#1E2E4A] p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-bold uppercase tracking-wide text-[#52647D] dark:text-[#94A3B8]">
+                        Operator Information
+                      </h3>
+                      {verInfo && (
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${verInfo.toneClass}`}
+                        >
+                          <ShieldCheck className="w-3 h-3" />
+                          {verInfo.label}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <div
+                        className={`w-10 h-10 rounded-xl bg-gradient-to-br ${
+                          iptsp.status === 'matched' && iptsp.operator
+                            ? getOperatorBadgeGradient(iptsp.operator.companyId)
+                            : iptsp.status === 'ambiguous'
+                            ? 'from-amber-500 to-orange-500'
+                            : iptsp.status === 'unknown_iptsp'
+                            ? 'from-slate-500 to-slate-600'
+                            : 'from-blue-600 to-cyan-500'
+                        } text-white text-xs font-bold flex items-center justify-center shrink-0`}
+                      >
+                        {iptsp.status === 'matched' && iptsp.operator ? (
+                          getOperatorMonogram(iptsp.operator.companyName)
+                        ) : iptsp.status === 'ambiguous' || iptsp.status === 'unknown_iptsp' ? (
+                          <AlertTriangle className="w-4 h-4" />
+                        ) : (
+                          bdOp?.shortName.slice(0, 2).toUpperCase() || 'BD'
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-[#0B1526] dark:text-[#F1F5F9] truncate">
+                          {iptsp.status === 'matched' && iptsp.operator
+                            ? iptsp.operator.companyName
+                            : iptsp.status === 'ambiguous'
+                            ? 'Ambiguous Operator'
+                            : iptsp.status === 'unknown_iptsp'
+                            ? 'Unknown Operator'
+                            : bdOp?.name}
+                        </div>
+                        {iptsp.status === 'matched' && iptsp.operator && (
+                          <div className="text-xs text-[#52647D] dark:text-[#94A3B8] truncate">
+                            {iptsp.operator.brandName} · {iptsp.operator.city}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs pt-1">
+                      <div>
+                        <div className="text-[10px] text-[#52647D] dark:text-[#94A3B8]">
+                          Prefix Code
+                        </div>
+                        <div className="font-mono font-bold text-[var(--pd-accent)] dark:text-blue-300 mt-0.5">
+                          {iptsp.matchedPrefix ?? selectedContact.phone.replace(/[^0-9]/g, '').slice(0, 3)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-[#52647D] dark:text-[#94A3B8]">
+                          Number Type
+                        </div>
+                        <div className="font-semibold text-[#0B1526] dark:text-[#E2E8F0] mt-0.5">
+                          {iptsp.status !== 'none'
+                            ? 'Bangladesh IPTSP'
+                            : bdOp?.category === 'mobile'
+                            ? 'Mobile SIM'
+                            : bdOp?.category === 'landline'
+                            ? 'PSTN Landline'
+                            : 'Special / Hotline'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-[#52647D] dark:text-[#94A3B8]">
+                          Country
+                        </div>
+                        <div className="font-semibold text-[#0B1526] dark:text-[#E2E8F0] mt-0.5">
+                          Bangladesh (+880)
+                        </div>
+                      </div>
+                    </div>
+
+                    {iptsp.portabilityWarning && (
+                      <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200 leading-snug">
+                        {iptsp.portabilityWarning}
+                      </div>
+                    )}
+                    {iptsp.status === 'matched' && iptsp.operator && (
+                      <div className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+                        Source: {iptsp.operator.dataSource}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Contact Call History */}
               <div>

@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Bluetooth,
   CircleDot,
   Grid3X3,
@@ -15,6 +16,11 @@ import {
 import type { ActiveCall, CallerIdMode } from '../types/prodialer';
 import { playDtmfTone } from '../utils/audio';
 import { formatDuration, getInitials } from '../utils/format';
+import {
+  detectIptspFromNumber,
+  getOperatorBadgeGradient,
+  getOperatorMonogram,
+} from '../utils/bdIptspMatcher';
 
 interface ActiveCallOverlayProps {
   call: ActiveCall;
@@ -79,6 +85,7 @@ export function ActiveCallOverlay({
 
   const isRinging = call.phase === 'ringing';
   const isActive = call.phase === 'active';
+  const iptspMatch = useMemo(() => detectIptspFromNumber(call.phoneNumber), [call.phoneNumber]);
 
   return (
     <div
@@ -141,6 +148,39 @@ export function ActiveCallOverlay({
           <p className="text-base font-mono tabular-nums text-[#AAB7CC] mt-1.5">
             {call.phoneNumber}
           </p>
+        )}
+
+        {iptspMatch.status !== 'none' && (
+          <div className="mt-2.5 inline-flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-white/10 border border-blue-400/30 backdrop-blur-md text-left max-w-[300px]">
+            <span
+              className={`w-6 h-6 rounded-lg bg-gradient-to-br ${
+                iptspMatch.status === 'matched' && iptspMatch.operator
+                  ? getOperatorBadgeGradient(iptspMatch.operator.companyId)
+                  : iptspMatch.status === 'ambiguous'
+                  ? 'from-amber-500 to-orange-500'
+                  : 'from-slate-500 to-slate-600'
+              } text-white text-[9px] font-bold flex items-center justify-center shrink-0`}
+            >
+              {iptspMatch.status === 'matched' && iptspMatch.operator ? (
+                getOperatorMonogram(iptspMatch.operator.companyName)
+              ) : (
+                <AlertTriangle className="w-3.5 h-3.5" />
+              )}
+            </span>
+            <div className="min-w-0 leading-tight">
+              <div className="text-[11px] font-bold text-white truncate">
+                {iptspMatch.status === 'matched' && iptspMatch.operator
+                  ? iptspMatch.operator.companyName
+                  : iptspMatch.status === 'ambiguous'
+                  ? 'Ambiguous Operator'
+                  : 'Unknown Operator'}
+              </div>
+              <div className="text-[10px] font-mono text-blue-200/90 truncate">
+                {iptspMatch.operatorType}
+                {iptspMatch.matchedPrefix ? ` · ${iptspMatch.matchedPrefix}` : ''}
+              </div>
+            </div>
+          </div>
         )}
 
         <div

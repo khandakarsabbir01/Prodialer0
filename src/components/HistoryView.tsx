@@ -26,6 +26,11 @@ import {
   normalizePhone,
 } from '../utils/format';
 import { isNativeAndroid, nativeOpenExternalApp } from '../utils/nativeBridge';
+import {
+  detectIptspFromNumber,
+  getOperatorBadgeGradient,
+  getOperatorMonogram,
+} from '../utils/bdIptspMatcher';
 
 const AVATAR_PALETTE = [
   'bg-rose-500',
@@ -374,6 +379,7 @@ export function HistoryView({
                   const tgUrl = `https://t.me/+${cleanDigits}`;
                   const isMissedOrRejected = rec.type === 'missed' || rec.type === 'rejected';
                   const menuOpen = openMenuId === rec.id;
+                  const iptspMatch = detectIptspFromNumber(phoneRaw);
 
                   return (
                     <article
@@ -412,6 +418,34 @@ export function HistoryView({
                               {formatTimeShort(rec.timestamp)} ·{' '}
                               {rec.durationSec > 0 ? formatDuration(rec.durationSec) : 'Not connected'}
                             </div>
+                            {iptspMatch.status !== 'none' && (
+                              <div className="mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-blue-500/10 dark:bg-blue-500/15 border border-blue-500/20 max-w-full">
+                                {iptspMatch.status === 'matched' && iptspMatch.operator && (
+                                  <span
+                                    className={`w-4 h-4 rounded-md bg-gradient-to-br ${getOperatorBadgeGradient(
+                                      iptspMatch.operator.companyId
+                                    )} text-white text-[8px] font-bold flex items-center justify-center shrink-0`}
+                                  >
+                                    {getOperatorMonogram(iptspMatch.operator.companyName)}
+                                  </span>
+                                )}
+                                <span className="text-[10px] font-semibold text-blue-800 dark:text-blue-200 truncate">
+                                  {iptspMatch.status === 'matched' && iptspMatch.operator
+                                    ? iptspMatch.operator.companyName
+                                    : iptspMatch.status === 'ambiguous'
+                                    ? lang === 'bn'
+                                      ? 'অস্পষ্ট অপারেটর'
+                                      : 'Ambiguous Operator'
+                                    : lang === 'bn'
+                                    ? 'অজানা অপারেটর'
+                                    : 'Unknown Operator'}
+                                </span>
+                                <span className="text-[9px] font-mono font-bold text-[var(--pd-accent)] dark:text-blue-300 shrink-0">
+                                  {iptspMatch.matchedPrefix ? `${iptspMatch.matchedPrefix} · ` : ''}
+                                  Bangladesh IPTSP
+                                </span>
+                              </div>
+                            )}
                             {rec.accountKind === 'sip' &&
                               (typeof rec.rtpTxPackets === 'number' ||
                                 typeof rec.rtpRxPackets === 'number' ||

@@ -4,6 +4,7 @@ import {
   ArrowDownCircle,
   Ban,
   BarChart3,
+  Building2,
   CheckCircle2,
   ChevronRight,
   Download,
@@ -51,6 +52,8 @@ import { COUNTRY_CODES } from '../utils/format';
 import { SettingsToolsModals, type ActiveToolModal } from './SettingsToolsModals';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SipAccountModal, type SipAccountDraft } from './SipAccountModal';
+import { IptspDirectoryModal } from './IptspDirectoryModal';
+import { IPTSP_OPERATORS, TOTAL_UNIQUE_PREFIXES } from '../utils/bdIptspMatcher';
 import type { NativePermissionStatus, SipRuntimeStatus } from '../utils/nativeBridge';
 import {
   clearBiometricCredential,
@@ -183,6 +186,7 @@ export function SettingsView({
   const vcfInputRef = useRef<HTMLInputElement | null>(null);
   const [activeTool, setActiveTool] = useState<ActiveToolModal>(null);
   const [showSipModal, setShowSipModal] = useState(false);
+  const [showIptspDir, setShowIptspDir] = useState(false);
   const [editingSip, setEditingSip] = useState<SipAccount | null>(null);
   const [bioAvailable, setBioAvailable] = useState(false);
   const [bioEnrolled, setBioEnrolled] = useState(() => hasEnrolledBiometric());
@@ -1202,6 +1206,20 @@ export function SettingsView({
 
         <div className="divide-y divide-[#D8E2EE] dark:divide-[#1E2E4A]">
           <ActionRow
+            icon={<Building2 className="w-4 h-4 text-blue-500" />}
+            title={
+              settings.language === 'bn'
+                ? 'বাংলাদেশ IPTSP ডিরেক্টরি'
+                : 'Bangladesh IPTSP Directory'
+            }
+            subtitle={
+              settings.language === 'bn'
+                ? `${IPTSP_OPERATORS.length}টি অপারেটর · ${TOTAL_UNIQUE_PREFIXES}টি 096XX প্রিফিক্স · অফলাইন সার্চ`
+                : `${IPTSP_OPERATORS.length} operators · ${TOTAL_UNIQUE_PREFIXES} unique 096XX prefixes · offline search`
+            }
+            onClick={() => setShowIptspDir(true)}
+          />
+          <ActionRow
             icon={<BarChart3 className="w-4 h-4 text-[var(--pd-accent)]" />}
             title="Call statistics"
             subtitle={`${callHistory.length} recorded calls · view breakdown`}
@@ -1594,6 +1612,13 @@ export function SettingsView({
         }}
         onSaveDraft={onAddSip}
         onUpdateAccount={onUpdateSip}
+      />
+
+      <IptspDirectoryModal
+        open={showIptspDir}
+        lang={settings.language}
+        onClose={() => setShowIptspDir(false)}
+        onDialNumber={(num) => onPlaceCall(num, settings.defaultAccountId || 'ask')}
       />
 
       {encModal && (
