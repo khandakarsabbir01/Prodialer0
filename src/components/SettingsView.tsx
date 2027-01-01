@@ -46,7 +46,7 @@ import { COUNTRY_CODES } from '../utils/format';
 import { SettingsToolsModals, type ActiveToolModal } from './SettingsToolsModals';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SipAccountModal, type SipAccountDraft } from './SipAccountModal';
-import type { NativePermissionStatus } from '../utils/nativeBridge';
+import type { NativePermissionStatus, SipRuntimeStatus } from '../utils/nativeBridge';
 
 interface SettingsViewProps {
   t: Translations;
@@ -83,6 +83,8 @@ interface SettingsViewProps {
   onApplyUpdate: () => void;
   isNativeApp?: boolean;
   nativePermissions?: NativePermissionStatus | null;
+  sipRuntimeStatus?: SipRuntimeStatus | null;
+  onForceReconnectSip?: () => void;
   onRequestNativePermissions?: () => void;
   onRefreshDeviceData?: () => void;
   onOpenAppSettings?: () => void;
@@ -144,6 +146,8 @@ export function SettingsView({
   onApplyUpdate,
   isNativeApp,
   nativePermissions,
+  sipRuntimeStatus,
+  onForceReconnectSip,
   onRequestNativePermissions,
   onRefreshDeviceData,
   onOpenAppSettings,
@@ -806,18 +810,192 @@ export function SettingsView({
           )}
         </div>
 
+        {/* Live Background SIP Connection Status Card */}
+        {(() => {
+          const isBn = settings.language === 'bn';
+          const enabledCount = sipAccounts.filter((a) => a.enabled).length;
+          const onlineCount =
+            isNativeApp && sipRuntimeStatus
+              ? sipRuntimeStatus.registeredCount
+              : sipAccounts.filter((a) => a.enabled && a.status === 'registered').length;
+          const rawStatus =
+            isNativeApp && sipRuntimeStatus
+              ? sipRuntimeStatus.status
+              : onlineCount > 0
+                ? 'registered'
+                : enabledCount > 0
+                  ? 'connecting'
+                  : 'stopped';
+          const lastRegMs =
+            isNativeApp && sipRuntimeStatus && sipRuntimeStatus.lastRegisteredAtMs > 0
+              ? sipRuntimeStatus.lastRegisteredAtMs
+              : sipAccounts
+                  .map((a) => (a.lastRegisteredAt ? Date.parse(a.lastRegisteredAt) : 0))
+                  .reduce((max, v) => (v > max ? v : max), 0);
+          const lastRegLabel =
+            lastRegMs > 0
+              ? new Date(lastRegMs).toLocaleString(isBn ? 'bn-BD' : undefined, {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                  day: '2-digit',
+                  month: 'short',
+                })
+              : isBn
+                ? 'এখনো রেজিস্টার হয়নি'
+                : 'Not registered yet';
+          const lastError =
+            isNativeApp && sipRuntimeStatus
+              ? sipRuntimeStatus.lastError || ''
+              : sipAccounts.find((a) => a.enabled && a.lastError)?.lastError || '';
+
+          const statusText =
+            rawStatus === 'registered'
+              ? isBn
+                ? `রেজিস্টার্ড (${onlineCount}/${enabledCount})`
+                : `Registered (${onlineCount}/${enabledCount})`
+              : rawStatus === 'failed'
+                ? isBn
+                  ? 'সংযোগ ব্যর্থ'
+                  : 'Connection failed'
+                : rawStatus === 'stopped'
+                  ? isBn
+                    ? 'বন্ধ'
+                    : 'Stopped'
+                  : isBn
+                    ? 'সংযুক্ত হচ্ছে...'
+                    : 'Connecting...';
+
+          const statusBadgeClass =
+            rawStatus === 'registered'
+              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+              : rawStatus === 'failed'
+                ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30';
+
+          return (
+            <div className="rounded-2xl border border-[#D8E2EE] dark:border-[#1E2E4A] bg-[#F8FAFD]/80 dark:bg-[#0B1424]/70 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
+                    {isBn ? 'SIP কানেকশন স্ট্যাটাস' : 'SIP Connection Status'}
+                  </div>
+                  <div className="text-[11px] text-[#52647D] dark:text-[#94A3B8]">
+                    {isNativeApp
+                      ? sipRuntimeStatus?.serviceRunning
+                        ? isBn
+                          ? 'ব্যাকগ্রাউন্ড ফোরগ্রাউন্ড সার্ভিস চালু আছে'
+                          : 'Background foreground service active'
+                        : isBn
+                          ? 'ব্যাকগ্রাউন্ড সার্ভিস বন্ধ আছে'
+                          : 'Background service stopped'
+                      : isBn
+                        ? 'APK ইনস্টল করলে রিয়েল ফোরগ্রাউন্ড সার্ভিস চালু হবে'
+                        : 'Real foreground SIP service runs on the Android APK'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${statusBadgeClass}`}>
+                    {statusText}
+                  </span>
+                  {isNativeApp && onForceReconnectSip && (
+                    <button
+                      type="button"
+                      onClick={onForceReconnectSip}
+                      className="inline-flex items-center gap-1 px-3 h-7 rounded-full bg-[var(--pd-accent)] hover:bg-[var(--pd-accent-hover)] text-white text-[11px] font-semibold"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      {isBn ? 'রিকানেক্ট' : 'Reconnect'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-[#D8E2EE] dark:border-[#1E2E4A] text-xs">
+                <div className="rounded-xl px-3 py-2 bg-white/70 dark:bg-[#111D33]/70 border border-[#E2E8F0] dark:border-[#1E2E4A]">
+                  <div className="text-[10px] font-medium text-[#64748B] dark:text-[#94A3B8]">
+                    {isBn ? 'সর্বশেষ রেজিস্ট্রেশন সময়' : 'Last Registration Time'}
+                  </div>
+                  <div className="font-mono font-semibold text-[#0B1526] dark:text-[#F1F5F9] mt-0.5 truncate">
+                    {lastRegLabel}
+                  </div>
+                </div>
+                <div className="rounded-xl px-3 py-2 bg-white/70 dark:bg-[#111D33]/70 border border-[#E2E8F0] dark:border-[#1E2E4A]">
+                  <div className="text-[10px] font-medium text-[#64748B] dark:text-[#94A3B8]">
+                    {isBn ? 'সর্বশেষ কানেকশন ত্রুটি' : 'Last Connection Error'}
+                  </div>
+                  <div
+                    className={`font-medium mt-0.5 truncate ${
+                      lastError
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                    }`}
+                    title={lastError || undefined}
+                  >
+                    {lastError || (isBn ? 'কোনো ত্রুটি নেই' : 'None')}
+                  </div>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-[#52647D] dark:text-[#94A3B8] leading-relaxed">
+                {isBn
+                  ? 'নোট: সাধারণ IPTSP / Asterisk / FreeSWITCH SIP সার্ভার FCM পুশ সাপোর্ট করে না, তাই কল পেতে ProDialer বাস্তব Foreground Service, NAT Keep-Alive ও Doze Wake Alarm ব্যবহার করে।'
+                  : 'Note: Standard IPTSP / Asterisk / FreeSWITCH SIP servers do not support FCM push, so ProDialer uses a real persistent Foreground Service, NAT Keep-Alive, and Doze wake alarms to receive calls reliably.'}
+              </p>
+            </div>
+          );
+        })()}
+
         <div className="divide-y divide-[#D8E2EE] dark:divide-[#1E2E4A] border-t border-[#D8E2EE] dark:border-[#1E2E4A]">
           <SettingToggle
-            label="Background push"
-            description="Use high-priority FCM push notifications to wake SIP accounts."
-            checked={settings.backgroundPush}
-            onChange={(v) => onUpdateSettings({ backgroundPush: v })}
+            label={settings.language === 'bn' ? 'SIP ব্যাকগ্রাউন্ড সার্ভিস' : 'SIP Background Service'}
+            description={
+              settings.language === 'bn'
+                ? 'অ্যাপ বন্ধ বা স্ক্রিন লক থাকলেও SIP রেজিস্ট্রেশন সচল রাখতে Foreground Service চালু রাখে।'
+                : 'Keeps a persistent Foreground Service running so incoming SIP calls arrive when the app is closed or screen is off.'
+            }
+            checked={settings.sipBackgroundService ?? true}
+            onChange={(v) => onUpdateSettings({ sipBackgroundService: v })}
           />
           <SettingToggle
-            label="Auto registration & reconnect"
-            description="Keep enabled SIP accounts registered across network transitions."
+            label={settings.language === 'bn' ? 'অটো SIP রেজিস্ট্রেশন' : 'Auto SIP Registration'}
+            description={
+              settings.language === 'bn'
+                ? 'মেয়াদ শেষ হওয়ার আগেই SIP রেজিস্ট্রেশন স্বয়ংক্রিয়ভাবে রিফ্রেশ করে।'
+                : 'Automatically refreshes SIP registration before expiry to keep NAT ports open.'
+            }
             checked={settings.autoRegistration}
-            onChange={(v) => onUpdateSettings({ autoRegistration: v, autoReconnect: v })}
+            onChange={(v) => onUpdateSettings({ autoRegistration: v })}
+          />
+          <SettingToggle
+            label={settings.language === 'bn' ? 'অটো রিকানেক্ট' : 'Auto Reconnect'}
+            description={
+              settings.language === 'bn'
+                ? 'Wi-Fi ↔ মোবাইল ডেটা বদলালে বা ইন্টারনেট ফিরলে স্বয়ংক্রিয়ভাবে পুনরায় রেজিস্টার করে।'
+                : 'Automatically restores SIP registration on Wi-Fi/mobile handoffs and after internet drops.'
+            }
+            checked={settings.autoReconnect}
+            onChange={(v) => onUpdateSettings({ autoReconnect: v })}
+          />
+          <SettingToggle
+            label={settings.language === 'bn' ? 'ফোন রিস্টার্টে SIP চালু' : 'Start SIP on Phone Boot'}
+            description={
+              settings.language === 'bn'
+                ? 'ফোন রিস্টার্ট হওয়ার পর সংরক্ষিত SIP অ্যাকাউন্ট স্বয়ংক্রিয়ভাবে ব্যাকগ্রাউন্ডে চালু করে।'
+                : 'Automatically restarts the background SIP service after device reboot.'
+            }
+            checked={settings.startSipOnBoot ?? true}
+            onChange={(v) => onUpdateSettings({ startSipOnBoot: v })}
+          />
+          <SettingToggle
+            label={settings.language === 'bn' ? 'ব্যাকগ্রাউন্ড কল নোটিফিকেশন' : 'Background Call Notification'}
+            description={
+              settings.language === 'bn'
+                ? 'ব্যাকগ্রাউন্ড বা লক স্ক্রিনে কল এলে ফুল-স্ক্রিন ও Accept/Reject নোটিফিকেশন দেখায়।'
+                : 'Shows full-screen incoming call UI and Accept/Reject notification controls while in background.'
+            }
+            checked={settings.backgroundCallNotification ?? true}
+            onChange={(v) => onUpdateSettings({ backgroundCallNotification: v })}
           />
           <SettingToggle
             label="Low internet mode"
@@ -855,8 +1033,12 @@ export function SettingsView({
           {onOpenBatterySetup && (
             <ActionRow
               icon={<Shield className="w-4 h-4 text-[var(--pd-accent)]" />}
-              title="Background & battery setup"
-              subtitle="Autostart, No restrictions battery, and Lock Screen pop-ups"
+              title={settings.language === 'bn' ? 'ব্যাটারি অপটিমাইজেশন গাইড' : 'Battery Optimization Guide'}
+              subtitle={
+                settings.language === 'bn'
+                  ? 'Autostart, No restrictions ব্যাটারি এবং লক স্ক্রিন পপ-আপ সেটআপ করুন'
+                  : 'Configure Autostart, Unrestricted battery, and Lock Screen pop-ups'
+              }
               onClick={onOpenBatterySetup}
             />
           )}

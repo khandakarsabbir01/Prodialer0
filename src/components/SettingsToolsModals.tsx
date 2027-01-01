@@ -158,11 +158,11 @@ export function SettingsToolsModals({
         : 'Manual SIP selection only',
     },
     {
-      name: 'Background Push Wake',
-      ok: settings.backgroundPush,
-      detail: settings.backgroundPush
-        ? 'FCM wake-up policy enabled for Android build'
-        : 'Direct SIP registration only',
+      name: 'Background SIP Keep-Alive',
+      ok: settings.sipBackgroundService,
+      detail: settings.sipBackgroundService
+        ? 'Persistent Foreground Service + Doze wake alarm enabled'
+        : 'Background SIP service disabled',
     },
   ];
 

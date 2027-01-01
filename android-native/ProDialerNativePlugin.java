@@ -1714,12 +1714,27 @@ public class ProDialerNativePlugin extends Plugin {
                     ));
                 }
             }
-            ProDialerSipEngine.getInstance(ctx).configureAccounts(configs);
+            JSObject optsObj = call.getObject("options");
+            ProDialerSipKeepAliveService.ServiceOptions prevOpts = ProDialerSipKeepAliveService.loadOptions(ctx);
+            ProDialerSipKeepAliveService.ServiceOptions opts = new ProDialerSipKeepAliveService.ServiceOptions(
+                optsObj != null ? optsObj.optBoolean("backgroundServiceEnabled", prevOpts.backgroundServiceEnabled) : prevOpts.backgroundServiceEnabled,
+                optsObj != null ? optsObj.optBoolean("autoRegistration", prevOpts.autoRegistration) : prevOpts.autoRegistration,
+                optsObj != null ? optsObj.optBoolean("autoReconnect", prevOpts.autoReconnect) : prevOpts.autoReconnect,
+                optsObj != null ? optsObj.optBoolean("startOnBoot", prevOpts.startOnBoot) : prevOpts.startOnBoot,
+                optsObj != null ? optsObj.optBoolean("backgroundCallNotification", prevOpts.backgroundCallNotification) : prevOpts.backgroundCallNotification
+            );
+            ProDialerSipKeepAliveService.saveOptions(ctx, opts);
             ProDialerSipKeepAliveService.saveAccountsJson(ctx, arr != null ? arr.toString() : "[]");
-            ProDialerSipKeepAliveService.syncServiceState(ctx, !configs.isEmpty());
+
+            ProDialerSipEngine engine = ProDialerSipEngine.getInstance(ctx);
+            engine.updateOptions(opts);
+            engine.configureAccounts(configs);
+            ProDialerSipKeepAliveService.syncServiceState(ctx, opts.backgroundServiceEnabled && !configs.isEmpty());
+
             JSObject res = new JSObject();
             res.put("ok", true);
             res.put("count", configs.size());
+            res.put("serviceRunning", ProDialerSipKeepAliveService.isServiceRunning());
             call.resolve(res);
         } catch (Exception e) {
             JSObject res = new JSObject();
@@ -1727,6 +1742,60 @@ public class ProDialerNativePlugin extends Plugin {
             res.put("error", e.getMessage());
             call.resolve(res);
         }
+    }
+
+    @PluginMethod
+    public void getSipRuntimeStatus(PluginCall call) {
+        Context ctx = getContext();
+        JSObject res = new JSObject();
+        if (ctx == null) {
+            res.put("serviceRunning", false);
+            res.put("status", "stopped");
+            call.resolve(res);
+            return;
+        }
+        ProDialerSipEngine engine = ProDialerSipEngine.peekInstance();
+        ProDialerSipKeepAliveService.ServiceOptions opts = ProDialerSipKeepAliveService.loadOptions(ctx);
+        res.put("serviceRunning", ProDialerSipKeepAliveService.isServiceRunning());
+        res.put("status", engine != null ? engine.getLastStatus() : ProDialerSipKeepAliveService.loadLastStatus(ctx));
+        res.put("registeredCount", engine != null ? engine.getRegisteredCount() : 0);
+        res.put("accountCount", engine != null ? engine.getSessionCount() : ProDialerSipKeepAliveService.loadAccounts(ctx).size());
+        res.put("lastRegisteredAtMs", engine != null ? engine.getLastRegistrationAtMs() : ProDialerSipKeepAliveService.loadLastRegisteredMs(ctx));
+        res.put("lastError", engine != null ? engine.getLastConnectionError() : ProDialerSipKeepAliveService.loadLastError(ctx));
+        res.put("backgroundServiceEnabled", opts.backgroundServiceEnabled);
+        res.put("autoRegistration", opts.autoRegistration);
+        res.put("autoReconnect", opts.autoReconnect);
+        res.put("startOnBoot", opts.startOnBoot);
+        res.put("backgroundCallNotification", opts.backgroundCallNotification);
+        res.put("batteryUnrestricted", isBatteryUnrestricted());
+        res.put("notifications", hasNotificationPerm());
+        res.put("fullScreenIntent", canUseFullScreenIntentSafe());
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void forceReconnectSip(PluginCall call) {
+        Context ctx = getContext();
+        JSObject res = new JSObject();
+        if (ctx == null) {
+            res.put("ok", false);
+            call.resolve(res);
+            return;
+        }
+        try {
+            ProDialerSipKeepAliveService.ServiceOptions opts = ProDialerSipKeepAliveService.loadOptions(ctx);
+            ProDialerSipEngine engine = ProDialerSipEngine.getInstance(ctx);
+            engine.updateOptions(opts);
+            engine.forceReconnectAll();
+            if (opts.backgroundServiceEnabled && ProDialerSipKeepAliveService.hasSavedAccounts(ctx)) {
+                ProDialerSipKeepAliveService.syncServiceState(ctx, true);
+            }
+            res.put("ok", true);
+        } catch (Exception e) {
+            res.put("ok", false);
+            res.put("error", e.getMessage());
+        }
+        call.resolve(res);
     }
 
     @PluginMethod

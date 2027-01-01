@@ -26,20 +26,56 @@ import java.util.List;
 
 /**
  * Persistent foreground service that keeps built-in SIP registrations and
- * NAT keepalives running even when ProDialer is closed or the screen is off,
- * so incoming SIP calls arrive and open full-screen immediately.
+ * NAT keep-alives running when ProDialer is in the background, swiped away,
+ * or the screen is locked/off. Completely decoupled from Activity UI lifecycle.
  */
 public class ProDialerSipKeepAliveService extends Service {
 
     private static final String TAG = "ProDialerSipSvc";
     private static final String PREFS_NAME = "prodialer_sip_prefs";
     private static final String KEY_ACCOUNTS_JSON = "accounts_json";
+    private static final String KEY_BG_SERVICE = "opt_bg_service";
+    private static final String KEY_AUTO_REG = "opt_auto_registration";
+    private static final String KEY_AUTO_RECONNECT = "opt_auto_reconnect";
+    private static final String KEY_START_ON_BOOT = "opt_start_on_boot";
+    private static final String KEY_BG_CALL_NOTIF = "opt_bg_call_notification";
+    private static final String KEY_LAST_REG_MS = "diag_last_reg_ms";
+    private static final String KEY_LAST_ERROR = "diag_last_error";
+    private static final String KEY_LAST_STATUS = "diag_last_status";
     private static final String CHANNEL_ID = "prodialer_sip_keepalive_v1";
     private static final int NOTIFICATION_ID = 2010;
     private static final int ALARM_REQUEST_CODE = 5011;
     private static final long KEEPALIVE_INTERVAL_MS = 45000L;
 
+    private static volatile boolean serviceRunning = false;
+
     private WifiManager.WifiLock wifiLock = null;
+
+    public static class ServiceOptions {
+        public final boolean backgroundServiceEnabled;
+        public final boolean autoRegistration;
+        public final boolean autoReconnect;
+        public final boolean startOnBoot;
+        public final boolean backgroundCallNotification;
+
+        public ServiceOptions(
+            boolean backgroundServiceEnabled,
+            boolean autoRegistration,
+            boolean autoReconnect,
+            boolean startOnBoot,
+            boolean backgroundCallNotification
+        ) {
+            this.backgroundServiceEnabled = backgroundServiceEnabled;
+            this.autoRegistration = autoRegistration;
+            this.autoReconnect = autoReconnect;
+            this.startOnBoot = startOnBoot;
+            this.backgroundCallNotification = backgroundCallNotification;
+        }
+    }
+
+    public static boolean isServiceRunning() {
+        return serviceRunning;
+    }
 
     public static void saveAccountsJson(Context ctx, String json) {
         if (ctx == null) return;
@@ -48,6 +84,87 @@ public class ProDialerSipKeepAliveService extends Service {
             prefs.edit().putString(KEY_ACCOUNTS_JSON, json != null ? json : "[]").apply();
         } catch (Exception e) {
             Log.w(TAG, "saveAccountsJson failed: " + e.getMessage());
+        }
+    }
+
+    public static void saveOptions(Context ctx, ServiceOptions opts) {
+        if (ctx == null || opts == null) return;
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit()
+                .putBoolean(KEY_BG_SERVICE, opts.backgroundServiceEnabled)
+                .putBoolean(KEY_AUTO_REG, opts.autoRegistration)
+                .putBoolean(KEY_AUTO_RECONNECT, opts.autoReconnect)
+                .putBoolean(KEY_START_ON_BOOT, opts.startOnBoot)
+                .putBoolean(KEY_BG_CALL_NOTIF, opts.backgroundCallNotification)
+                .apply();
+        } catch (Exception e) {
+            Log.w(TAG, "saveOptions failed: " + e.getMessage());
+        }
+    }
+
+    public static ServiceOptions loadOptions(Context ctx) {
+        if (ctx == null) {
+            return new ServiceOptions(true, true, true, true, true);
+        }
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            return new ServiceOptions(
+                prefs.getBoolean(KEY_BG_SERVICE, true),
+                prefs.getBoolean(KEY_AUTO_REG, true),
+                prefs.getBoolean(KEY_AUTO_RECONNECT, true),
+                prefs.getBoolean(KEY_START_ON_BOOT, true),
+                prefs.getBoolean(KEY_BG_CALL_NOTIF, true)
+            );
+        } catch (Exception ignored) {
+            return new ServiceOptions(true, true, true, true, true);
+        }
+    }
+
+    public static void saveDiagnostic(Context ctx, String status, long lastRegMs, String lastError) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            SharedPreferences.Editor ed = prefs.edit();
+            if (status != null) ed.putString(KEY_LAST_STATUS, status);
+            if (lastRegMs > 0L) ed.putLong(KEY_LAST_REG_MS, lastRegMs);
+            if (lastError != null) ed.putString(KEY_LAST_ERROR, lastError);
+            else if ("registered".equals(status)) ed.putString(KEY_LAST_ERROR, "");
+            ed.apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static long loadLastRegisteredMs(Context ctx) {
+        if (ctx == null) return 0L;
+        try {
+            return ctx.getApplicationContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getLong(KEY_LAST_REG_MS, 0L);
+        } catch (Exception ignored) {
+            return 0L;
+        }
+    }
+
+    public static String loadLastError(Context ctx) {
+        if (ctx == null) return "";
+        try {
+            return ctx.getApplicationContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_LAST_ERROR, "");
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    public static String loadLastStatus(Context ctx) {
+        if (ctx == null) return "stopped";
+        try {
+            return ctx.getApplicationContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_LAST_STATUS, "stopped");
+        } catch (Exception ignored) {
+            return "stopped";
         }
     }
 
@@ -98,9 +215,11 @@ public class ProDialerSipKeepAliveService extends Service {
     public static void syncServiceState(Context ctx, boolean shouldRun) {
         if (ctx == null) return;
         Context app = ctx.getApplicationContext();
+        ServiceOptions opts = loadOptions(app);
+        boolean effectiveRun = shouldRun && opts.backgroundServiceEnabled && hasSavedAccounts(app);
         Intent intent = new Intent(app, ProDialerSipKeepAliveService.class);
         try {
-            if (shouldRun) {
+            if (effectiveRun) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     app.startForegroundService(intent);
                 } else {
@@ -119,6 +238,11 @@ public class ProDialerSipKeepAliveService extends Service {
         if (ctx == null) return;
         try {
             Context app = ctx.getApplicationContext();
+            ServiceOptions opts = loadOptions(app);
+            if (!opts.backgroundServiceEnabled || !hasSavedAccounts(app)) {
+                cancelKeepAliveAlarm(app);
+                return;
+            }
             AlarmManager am = (AlarmManager) app.getSystemService(Context.ALARM_SERVICE);
             if (am == null) return;
             Intent intent = new Intent(app, ProDialerBootReceiver.class);
@@ -163,31 +287,41 @@ public class ProDialerSipKeepAliveService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        serviceRunning = true;
         ensureChannel();
         acquireWifiLock();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        ServiceOptions opts = loadOptions(this);
         List<ProDialerSipEngine.SipAccountConfig> configs = loadAccounts(this);
-        if (configs.isEmpty()) {
+        if (!opts.backgroundServiceEnabled || configs.isEmpty()) {
             cancelKeepAliveAlarm(this);
             stopSelf();
             return START_NOT_STICKY;
         }
+
+        // Schedule next Doze-safe wake alarm immediately so even an OS kill recovers cleanly
+        scheduleKeepAliveAlarm(this, KEEPALIVE_INTERVAL_MS);
         startForegroundSafe(configs.size());
+        serviceRunning = true;
+
         try {
-            ProDialerSipEngine.getInstance(this).configureAccounts(configs);
+            ProDialerSipEngine engine = ProDialerSipEngine.getInstance(this);
+            engine.updateOptions(opts);
+            engine.configureAccounts(configs);
         } catch (Exception e) {
             Log.w(TAG, "configureAccounts in service failed: " + e.getMessage());
+            saveDiagnostic(this, "failed", 0L, e.getMessage() != null ? e.getMessage() : "Service startup error");
         }
-        scheduleKeepAliveAlarm(this, KEEPALIVE_INTERVAL_MS);
         return START_STICKY;
     }
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        if (hasSavedAccounts(this)) {
+        ServiceOptions opts = loadOptions(this);
+        if (opts.backgroundServiceEnabled && hasSavedAccounts(this)) {
             scheduleKeepAliveAlarm(this, 2500L);
         }
         super.onTaskRemoved(rootIntent);
@@ -195,8 +329,12 @@ public class ProDialerSipKeepAliveService extends Service {
 
     @Override
     public void onDestroy() {
+        serviceRunning = false;
         releaseWifiLock();
-        if (!hasSavedAccounts(this)) {
+        ServiceOptions opts = loadOptions(this);
+        if (opts.backgroundServiceEnabled && hasSavedAccounts(this)) {
+            scheduleKeepAliveAlarm(this, 5000L);
+        } else {
             cancelKeepAliveAlarm(this);
         }
         super.onDestroy();
@@ -217,7 +355,7 @@ public class ProDialerSipKeepAliveService extends Service {
                 "SIP Background Service",
                 NotificationManager.IMPORTANCE_LOW
             );
-            ch.setDescription("Keeps SIP accounts ready to receive incoming calls");
+            ch.setDescription("Keeps SIP accounts registered and ready for incoming calls");
             ch.setSound(null, null);
             ch.enableVibration(false);
             ch.setShowBadge(false);
@@ -253,6 +391,7 @@ public class ProDialerSipKeepAliveService extends Service {
                 .build();
 
             if (Build.VERSION.SDK_INT >= 34) {
+                // Use specialUse for persistent idle SIP listening; safely handle restricted OEMs
                 try {
                     startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
                     return;

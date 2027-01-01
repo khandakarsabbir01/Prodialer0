@@ -194,6 +194,9 @@ export interface AppSettings {
   defaultSipId: string;
   autoRegistration: boolean;
   autoReconnect: boolean;
+  sipBackgroundService: boolean;
+  startSipOnBoot: boolean;
+  backgroundCallNotification: boolean;
   sipRegistrationIntervalSec: 60 | 120 | 300 | 600;
   backgroundPush: boolean;
   sipAudioSecurity: SipAudioSecurity;

@@ -309,13 +309,67 @@ public class ProDialerSipEngine {
     private PowerManager.WakeLock maintWakeLock = null;
     private ConnectivityManager.NetworkCallback networkCallback = null;
     private volatile boolean networkResetPending = false;
+    private volatile boolean autoRegistrationEnabled = true;
+    private volatile boolean autoReconnectEnabled = true;
+    private volatile boolean backgroundCallNotificationEnabled = true;
+    private volatile long lastRegistrationAtMs = 0L;
+    private volatile String lastConnectionError = "";
+    private volatile String lastStatus = "stopped";
+    private final Map<String, Long> recentlyEndedCallIds = new ConcurrentHashMap<>();
 
     private ProDialerSipEngine(Context context) {
         this.appContext = context.getApplicationContext();
+        updateOptions(ProDialerSipKeepAliveService.loadOptions(this.appContext));
+        this.lastRegistrationAtMs = ProDialerSipKeepAliveService.loadLastRegisteredMs(this.appContext);
+        this.lastConnectionError = ProDialerSipKeepAliveService.loadLastError(this.appContext);
+        this.lastStatus = ProDialerSipKeepAliveService.loadLastStatus(this.appContext);
         ensureCallChannel();
         registerNetworkCallback();
         scheduler.scheduleAtFixedRate(this::tickMaintenance, 15, 15, TimeUnit.SECONDS);
         scheduler.scheduleAtFixedRate(this::tickCallTelemetry, 2, 2, TimeUnit.SECONDS);
+    }
+
+    public void updateOptions(ProDialerSipKeepAliveService.ServiceOptions opts) {
+        if (opts == null) return;
+        this.autoRegistrationEnabled = opts.autoRegistration;
+        this.autoReconnectEnabled = opts.autoReconnect;
+        this.backgroundCallNotificationEnabled = opts.backgroundCallNotification;
+    }
+
+    public String getLastStatus() {
+        int reg = getRegisteredCount();
+        if (reg > 0) return "registered";
+        if (sessions.isEmpty()) return "stopped";
+        return lastStatus != null ? lastStatus : "connecting";
+    }
+
+    public long getLastRegistrationAtMs() {
+        return lastRegistrationAtMs;
+    }
+
+    public String getLastConnectionError() {
+        return lastConnectionError != null ? lastConnectionError : "";
+    }
+
+    public int getRegisteredCount() {
+        int c = 0;
+        for (SipAccountSession s : sessions.values()) {
+            if (s.registered) c++;
+        }
+        return c;
+    }
+
+    public int getSessionCount() {
+        return sessions.size();
+    }
+
+    public void forceReconnectAll() {
+        executor.execute(() -> {
+            acquireMaintWakeLock(5000L);
+            for (SipAccountSession s : sessions.values()) {
+                s.onNetworkChanged();
+            }
+        });
     }
 
     private void registerNetworkCallback() {
@@ -360,10 +414,11 @@ public class ProDialerSipEngine {
     }
 
     private void scheduleNetworkRecovery() {
-        if (networkResetPending) return;
+        if (!autoReconnectEnabled || networkResetPending) return;
         networkResetPending = true;
         scheduler.schedule(() -> {
             networkResetPending = false;
+            if (!autoReconnectEnabled) return;
             try {
                 acquireMaintWakeLock(5000L);
                 for (SipAccountSession s : sessions.values()) {
@@ -501,6 +556,12 @@ public class ProDialerSipEngine {
                 currentCall = activeCall;
             }
         }
+        // Prune expired entries from recentlyEndedCallIds (> 30s)
+        for (Map.Entry<String, Long> entry : recentlyEndedCallIds.entrySet()) {
+            if (now - entry.getValue() > 30000L) {
+                recentlyEndedCallIds.remove(entry.getKey());
+            }
+        }
         for (SipAccountSession s : sessions.values()) {
             try {
                 s.ensureReadLoopRunning();
@@ -509,7 +570,9 @@ public class ProDialerSipEngine {
                 boolean callOnSession = (currentCall != null && currentCall.session == s);
                 // Cap refresh at 50s so carrier CGNAT UDP pinholes stay continuously open
                 long refreshMs = Math.max(30000L, Math.min(50000L, s.regExpiresSec * 700L));
-                if (!s.registered || (!callOnSession && (now - s.lastRegisterAt) > refreshMs)) {
+                boolean needReconnect = !s.registered && autoReconnectEnabled;
+                boolean needRefresh = s.registered && autoRegistrationEnabled && !callOnSession && (now - s.lastRegisterAt) > refreshMs;
+                if (needReconnect || needRefresh) {
                     s.triggerRegister();
                 }
             } catch (Exception ignored) {
@@ -1140,6 +1203,9 @@ public class ProDialerSipEngine {
         if (activeCall == call) {
             activeCall = null;
         }
+        if (call.callId != null && !call.callId.isEmpty()) {
+            recentlyEndedCallIds.put(call.callId, System.currentTimeMillis());
+        }
         if (call.rtpSocket != null) {
             try {
                 call.rtpSocket.close();
@@ -1206,6 +1272,19 @@ public class ProDialerSipEngine {
     }
 
     private void emitRegEvent(RegistrationEvent ev) {
+        if (ev != null) {
+            this.lastStatus = ev.status != null ? ev.status : "failed";
+            if ("registered".equals(ev.status)) {
+                long now = System.currentTimeMillis();
+                this.lastRegistrationAtMs = now;
+                this.lastConnectionError = "";
+                ProDialerSipKeepAliveService.saveDiagnostic(appContext, "registered", now, "");
+            } else if ("failed".equals(ev.status)) {
+                String err = ev.error != null ? ev.error : "Registration failed";
+                this.lastConnectionError = err;
+                ProDialerSipKeepAliveService.saveDiagnostic(appContext, "failed", 0L, err);
+            }
+        }
         EngineListener l = listener;
         if (l == null) return;
         mainHandler.post(() -> {
@@ -1272,6 +1351,9 @@ public class ProDialerSipEngine {
     }
 
     private void postCallNotification(ActiveSipCall call) {
+        if (!backgroundCallNotificationEnabled && "incoming".equals(call.direction) && "ringing".equals(call.phase)) {
+            return;
+        }
         try {
             NotificationManager nm = (NotificationManager) appContext.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
@@ -1503,6 +1585,7 @@ public class ProDialerSipEngine {
     }
 
     private void tryBringActivityToFront() {
+        if (!backgroundCallNotificationEnabled) return;
         bringActivityToFrontOnce();
         mainHandler.postDelayed(() -> {
             ActiveSipCall c = activeCall;
@@ -2877,6 +2960,15 @@ public class ProDialerSipEngine {
                             emitCallSnapshot(existing, null);
                         }
                         return;
+                    }
+
+                    // Guard against replayed/duplicate INVITEs right after a call ended or was rejected
+                    if (callId != null && recentlyEndedCallIds.containsKey(callId)) {
+                        Long endedAt = recentlyEndedCallIds.get(callId);
+                        if (endedAt != null && (System.currentTimeMillis() - endedAt) < 15000L) {
+                            sendSimpleResponse(headers, viaLines, method, 486, "Busy Here");
+                            return;
+                        }
                     }
 
                     if ("outgoing_only".equals(config.callMode) || existing != null) {

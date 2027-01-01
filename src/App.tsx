@@ -76,10 +76,12 @@ import {
   nativeGetDeviceContacts,
   nativeGetDeviceCountryIso,
   nativeGetDeviceInfo,
+  nativeForceReconnectSip,
   nativeGetDefaultRingtoneInfo,
   nativeGetLaunchNumber,
   nativeGetPermissionStatus,
   nativeGetSimCards,
+  nativeGetSipRuntimeStatus,
   nativeOpenAppSettings,
   nativeOpenAutostartSettings,
   nativeOpenDefaultDialerPrompt,
@@ -109,6 +111,7 @@ import {
   type NativeCallStateEvent,
   type NativeDeviceInfo,
   type NativePermissionStatus,
+  type SipRuntimeStatus,
 } from './utils/nativeBridge';
 
 const STORAGE_KEY = 'prodialer_state_v1';
@@ -226,7 +229,14 @@ export default function App() {
       return false;
     }
   });
+  const [sipRuntimeStatus, setSipRuntimeStatus] = useState<SipRuntimeStatus | null>(null);
   const t = I18N[settings.language];
+
+  const refreshSipRuntimeStatus = useCallback(async () => {
+    if (!isNativeAndroid()) return;
+    const rt = await nativeGetSipRuntimeStatus();
+    if (rt) setSipRuntimeStatus(rt);
+  }, []);
 
   const pushToast = useCallback(
     (text: string, kind: ToastMessage['kind'] = 'info') => {
@@ -298,10 +308,10 @@ export default function App() {
     };
   }, []);
 
-  // Register enabled SIP accounts with the built-in Android SIP/RTP VoIP engine
-  useEffect(() => {
-    if (!isNativeAndroid()) return;
-    const payload = sipAccounts.map((acc) => ({
+  // Stable signature covering ONLY real SIP credentials/network config + background service options
+  // so status/latency updates from Java NEVER trigger a duplicate re-REGISTER loop!
+  const sipConfigSignature = useMemo(() => {
+    const accountsPart = sipAccounts.map((acc) => ({
       id: acc.id,
       name: acc.name,
       shortLabel: acc.shortLabel,
@@ -319,12 +329,36 @@ export default function App() {
       turnUsername: acc.turnUsername || '',
       turnPassword: acc.turnPassword || '',
     }));
-    void nativeRegisterSipAccounts(payload);
-  }, [sipAccounts]);
+    const optionsPart = {
+      backgroundServiceEnabled: settings.sipBackgroundService ?? true,
+      autoRegistration: settings.autoRegistration ?? true,
+      autoReconnect: settings.autoReconnect ?? true,
+      startOnBoot: settings.startSipOnBoot ?? true,
+      backgroundCallNotification: settings.backgroundCallNotification ?? true,
+    };
+    return JSON.stringify({ accounts: accountsPart, options: optionsPart });
+  }, [
+    sipAccounts,
+    settings.sipBackgroundService,
+    settings.autoRegistration,
+    settings.autoReconnect,
+    settings.startSipOnBoot,
+    settings.backgroundCallNotification,
+  ]);
+
+  // Register enabled SIP accounts & background service options with ProDialerSipEngine only when config changes
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    const parsed = JSON.parse(sipConfigSignature);
+    void nativeRegisterSipAccounts(parsed.accounts, parsed.options).then(() => {
+      void refreshSipRuntimeStatus();
+    });
+  }, [sipConfigSignature, refreshSipRuntimeStatus]);
 
   // Receive live RFC 3261 SIP REGISTER results from ProDialerSipEngine
   useEffect(() => {
     if (!isNativeAndroid()) return;
+    void refreshSipRuntimeStatus();
     return subscribeSipRegistrationState((ev) => {
       setSipAccounts((prev) =>
         prev.map((acc) =>
@@ -340,8 +374,9 @@ export default function App() {
             : acc
         )
       );
+      void refreshSipRuntimeStatus();
     });
-  }, []);
+  }, [refreshSipRuntimeStatus]);
 
   // Sync Tailwind dark class, accent colour theme, and OLED pure black mode
   useEffect(() => {
@@ -536,42 +571,26 @@ export default function App() {
     );
   }, [nativeApp, sipAccounts, nativePerms?.notifications]);
 
-  // Periodically re-check enabled SIP servers on native Android so server-down status updates automatically
+  // Poll real live SIP engine runtime diagnostics while app is visible (never overwrite real REGISTER state with OPTIONS probes)
   useEffect(() => {
-    if (!nativeApp || !settings.autoRegistration) return;
-    const intervalMs = Math.max(30, routingRules.healthCheckIntervalSec || 60) * 1000;
+    if (!nativeApp) return;
+    void refreshSipRuntimeStatus();
     const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
-      const enabled = sipAccountsRef.current.filter((a) => a.enabled);
-      enabled.forEach((acc) => {
-        void nativeCheckSipServer({
-          host: acc.serverProxy || acc.domain,
-          port: acc.port,
-          transport: acc.transport,
-          domain: acc.domain,
-          username: acc.username,
-        }).then((res) => {
-          if (!res) return;
-          setSipAccounts((prev) =>
-            prev.map((a) =>
-              a.id === acc.id
-                ? {
-                    ...a,
-                    status: res.status,
-                    latencyMs: res.latencyMs ?? null,
-                    lastRegisteredAt: res.reachable
-                      ? new Date().toISOString()
-                      : a.lastRegisteredAt,
-                    lastError: res.reachable ? null : res.error || 'Server Down',
-                  }
-                : a
-            )
-          );
-        });
-      });
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-  }, [nativeApp, settings.autoRegistration, routingRules.healthCheckIntervalSec]);
+      if (document.visibilityState === 'visible') {
+        void refreshSipRuntimeStatus();
+      }
+    }, 15000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshSipRuntimeStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [nativeApp, refreshSipRuntimeStatus]);
 
   // Keyboard cleanup
   useEffect(() => {
@@ -1961,6 +1980,21 @@ export default function App() {
             onApplyUpdate={appUpdate.applyUpdate}
             isNativeApp={nativeApp}
             nativePermissions={nativePerms}
+            sipRuntimeStatus={sipRuntimeStatus}
+            onForceReconnectSip={async () => {
+              const ok = await nativeForceReconnectSip();
+              await refreshSipRuntimeStatus();
+              pushToast(
+                ok
+                  ? settings.language === 'bn'
+                    ? 'SIP পুনরায় সংযোগ শুরু হয়েছে।'
+                    : 'SIP reconnect triggered.'
+                  : settings.language === 'bn'
+                    ? 'SIP সংযোগ চালু করা যায়নি।'
+                    : 'Could not trigger SIP reconnect.',
+                ok ? 'success' : 'error'
+              );
+            }}
             onRequestNativePermissions={() => void handleRequestNativePermissions()}
             onRefreshDeviceData={() => void refreshNativeData(false)}
             onOpenAppSettings={() => void nativeOpenAppSettings()}

@@ -133,7 +133,10 @@ interface NativePluginApi {
       turnUsername?: string;
       turnPassword?: string;
     }>;
-  }) => Promise<{ ok: boolean; count?: number; error?: string }>;
+    options?: SipServiceOptions;
+  }) => Promise<{ ok: boolean; count?: number; serviceRunning?: boolean; error?: string }>;
+  getSipRuntimeStatus?: () => Promise<SipRuntimeStatus>;
+  forceReconnectSip?: () => Promise<{ ok: boolean; error?: string }>;
   placeSipCall: (payload: {
     accountId?: string;
     name?: string;
@@ -561,6 +564,31 @@ export async function nativeGetDeviceCountryIso(): Promise<string> {
   }
 }
 
+export interface SipServiceOptions {
+  backgroundServiceEnabled: boolean;
+  autoRegistration: boolean;
+  autoReconnect: boolean;
+  startOnBoot: boolean;
+  backgroundCallNotification: boolean;
+}
+
+export interface SipRuntimeStatus {
+  serviceRunning: boolean;
+  status: 'registered' | 'registering' | 'failed' | 'connecting' | 'stopped' | string;
+  registeredCount: number;
+  accountCount: number;
+  lastRegisteredAtMs: number;
+  lastError: string;
+  backgroundServiceEnabled: boolean;
+  autoRegistration: boolean;
+  autoReconnect: boolean;
+  startOnBoot: boolean;
+  backgroundCallNotification: boolean;
+  batteryUnrestricted: boolean;
+  notifications: boolean;
+  fullScreenIntent: boolean;
+}
+
 export async function nativeRegisterSipAccounts(
   accounts: Array<{
     id: string;
@@ -579,12 +607,34 @@ export async function nativeRegisterSipAccounts(
     turnServer?: string;
     turnUsername?: string;
     turnPassword?: string;
-  }>
+  }>,
+  options?: SipServiceOptions
 ): Promise<boolean> {
   const plugin = getNativePlugin();
   if (!plugin?.registerSipAccounts) return false;
   try {
-    const res = await plugin.registerSipAccounts({ accounts });
+    const res = await plugin.registerSipAccounts({ accounts, options });
+    return Boolean(res.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeGetSipRuntimeStatus(): Promise<SipRuntimeStatus | null> {
+  const plugin = getNativePlugin();
+  if (!plugin?.getSipRuntimeStatus) return null;
+  try {
+    return await plugin.getSipRuntimeStatus();
+  } catch {
+    return null;
+  }
+}
+
+export async function nativeForceReconnectSip(): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin?.forceReconnectSip) return false;
+  try {
+    const res = await plugin.forceReconnectSip();
     return Boolean(res.ok);
   } catch {
     return false;
