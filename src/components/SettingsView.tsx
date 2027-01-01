@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Ban,
@@ -7,6 +7,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Fingerprint,
   Globe,
   Lock,
   Monitor,
@@ -22,6 +23,7 @@ import {
   Voicemail,
   Volume2,
   Wifi,
+  X,
 } from 'lucide-react';
 import type {
   AccentTheme,
@@ -47,6 +49,12 @@ import { SettingsToolsModals, type ActiveToolModal } from './SettingsToolsModals
 import { PWAInstallButton } from './PWAInstallButton';
 import { SipAccountModal, type SipAccountDraft } from './SipAccountModal';
 import type { NativePermissionStatus, SipRuntimeStatus } from '../utils/nativeBridge';
+import {
+  clearBiometricCredential,
+  enrollBiometricLock,
+  hasEnrolledBiometric,
+  isBiometricAvailable,
+} from '../utils/security';
 
 interface SettingsViewProps {
   t: Translations;
@@ -70,7 +78,8 @@ interface SettingsViewProps {
   onExportContactsVcf: () => void;
   onImportContactsVcf: (file: File) => void;
   onExportBackup: () => void;
-  onImportBackup: (file: File) => void;
+  onExportEncryptedBackup?: (passphrase: string) => Promise<void> | void;
+  onImportBackup: (file: File, passphrase?: string) => void;
   onResetAllData: () => void;
   onLockNow: () => void;
   onOpenBlueprint: () => void;
@@ -133,6 +142,7 @@ export function SettingsView({
   onExportContactsVcf,
   onImportContactsVcf,
   onExportBackup,
+  onExportEncryptedBackup,
   onImportBackup,
   onResetAllData,
   onLockNow,
@@ -168,6 +178,23 @@ export function SettingsView({
   const [activeTool, setActiveTool] = useState<ActiveToolModal>(null);
   const [showSipModal, setShowSipModal] = useState(false);
   const [editingSip, setEditingSip] = useState<SipAccount | null>(null);
+  const [bioAvailable, setBioAvailable] = useState(false);
+  const [bioEnrolled, setBioEnrolled] = useState(() => hasEnrolledBiometric());
+  const [encModal, setEncModal] = useState<{
+    mode: 'export' | 'import';
+    file?: File;
+    passphrase: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void isBiometricAvailable().then((ok) => {
+      if (active) setBioAvailable(ok);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <div className="space-y-6 max-w-4xl">
@@ -1119,6 +1146,34 @@ export function SettingsView({
                   <Lock className="w-3.5 h-3.5" />
                   Lock Now
                 </button>
+                {bioAvailable && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (bioEnrolled) {
+                        clearBiometricCredential();
+                        setBioEnrolled(false);
+                      } else {
+                        const ok = await enrollBiometricLock();
+                        setBioEnrolled(ok);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 h-9 rounded-lg text-xs font-semibold border ${
+                      bioEnrolled
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                        : 'border-[#D8E2EE] dark:border-[#1E2E4A] text-[#0B1526] dark:text-[#E2E8F0]'
+                    }`}
+                  >
+                    <Fingerprint className="w-3.5 h-3.5" />
+                    {bioEnrolled
+                      ? settings.language === 'bn'
+                        ? 'বায়োমেট্রিক চালু (বন্ধ করুন)'
+                        : 'Fingerprint Active'
+                      : settings.language === 'bn'
+                        ? 'ফিঙ্গারপ্রিন্ট চালু করুন'
+                        : 'Enable Fingerprint'}
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1205,15 +1260,36 @@ export function SettingsView({
             {t.settings.exportBackup}
           </button>
 
+          {onExportEncryptedBackup && (
+            <button
+              type="button"
+              onClick={() => setEncModal({ mode: 'export', passphrase: '' })}
+              className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              {settings.language === 'bn' ? 'এনক্রিপ্টেড ব্যাকআপ' : 'Encrypted Backup (SIP)'}
+            </button>
+          )}
+
           <input
             ref={backupInputRef}
             type="file"
             accept="application/json"
             className="hidden"
-            onChange={(e) => {
+            onChange={async (e) => {
               const file = e.target.files?.[0];
-              if (file) onImportBackup(file);
               e.target.value = '';
+              if (!file) return;
+              try {
+                const raw = await file.text();
+                if (raw.includes('PRODIALER_AES_GCM_V1')) {
+                  setEncModal({ mode: 'import', file, passphrase: '' });
+                  return;
+                }
+              } catch {
+                // Fall through to standard handler
+              }
+              onImportBackup(file);
             }}
           />
           <button
@@ -1367,6 +1443,84 @@ export function SettingsView({
         onSaveDraft={onAddSip}
         onUpdateAccount={onUpdateSip}
       />
+
+      {encModal && (
+        <div
+          className="fixed inset-0 z-50 bg-[#060B14]/55 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Encrypted Backup Passphrase"
+        >
+          <div className="pd-glass-strong pd-animate-in w-full max-w-sm rounded-3xl p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9]">
+                {encModal.mode === 'export'
+                  ? settings.language === 'bn'
+                    ? 'এনক্রিপ্টেড ব্যাকআপ তৈরি করুন'
+                    : 'Encrypt Backup (AES-256-GCM)'
+                  : settings.language === 'bn'
+                    ? 'ব্যাকআপ ডিক্রিপ্ট করুন'
+                    : 'Unlock Encrypted Backup'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEncModal(null)}
+                className="w-9 h-9 rounded-full flex items-center justify-center text-[#52647D] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#52647D] dark:text-[#94A3B8]">
+              {encModal.mode === 'export'
+                ? settings.language === 'bn'
+                  ? 'SIP পাসওয়ার্ডসহ সম্পূর্ণ ব্যাকআপ সুরক্ষিত রাখতে একটি শক্তিশালী পাসফ্রেজ দিন (কমপক্ষে ৬ অক্ষর)।'
+                  : 'Enter a passphrase (min 6 chars) to encrypt all settings & SIP passwords with AES-256-GCM.'
+                : settings.language === 'bn'
+                  ? 'এই এনক্রিপ্টেড ব্যাকআপ রিস্টোর করতে পাসফ্রেজটি লিখুন।'
+                  : 'Enter the passphrase used when this encrypted backup was exported.'}
+            </p>
+            <input
+              type="password"
+              value={encModal.passphrase}
+              onChange={(e) => setEncModal({ ...encModal, passphrase: e.target.value })}
+              placeholder={settings.language === 'bn' ? 'পাসফ্রেজ লিখুন' : 'Passphrase'}
+              className="pd-glass-input w-full h-11 px-3 rounded-xl text-sm text-[#0B1220] dark:text-white"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEncModal(null)}
+                className="px-4 h-10 rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-semibold text-[#0B1526] dark:text-[#E2E8F0]"
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="button"
+                disabled={encModal.passphrase.length < 6}
+                onClick={async () => {
+                  const current = encModal;
+                  setEncModal(null);
+                  if (current.mode === 'export' && onExportEncryptedBackup) {
+                    await onExportEncryptedBackup(current.passphrase);
+                  } else if (current.mode === 'import' && current.file) {
+                    onImportBackup(current.file, current.passphrase);
+                  }
+                }}
+                className="pd-glass-btn-primary px-5 h-10 rounded-xl text-white text-xs font-semibold disabled:opacity-45"
+              >
+                {encModal.mode === 'export'
+                  ? settings.language === 'bn'
+                    ? 'এক্সপোর্ট করুন'
+                    : 'Export Encrypted'
+                  : settings.language === 'bn'
+                    ? 'রিস্টোর করুন'
+                    : 'Decrypt & Restore'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

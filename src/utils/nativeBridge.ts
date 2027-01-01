@@ -137,6 +137,15 @@ interface NativePluginApi {
   }) => Promise<{ ok: boolean; count?: number; serviceRunning?: boolean; error?: string }>;
   getSipRuntimeStatus?: () => Promise<SipRuntimeStatus>;
   forceReconnectSip?: () => Promise<{ ok: boolean; error?: string }>;
+  getNetworkInfo?: () => Promise<{
+    connected: boolean;
+    validated?: boolean;
+    type: string;
+    metered?: boolean;
+    downlinkKbps?: number;
+    uplinkKbps?: number;
+    error?: string;
+  }>;
   placeSipCall: (payload: {
     accountId?: string;
     name?: string;
@@ -638,6 +647,25 @@ export async function nativeForceReconnectSip(): Promise<boolean> {
     return Boolean(res.ok);
   } catch {
     return false;
+  }
+}
+
+export interface NativeNetworkInfoResult {
+  connected: boolean;
+  validated?: boolean;
+  type: string;
+  metered?: boolean;
+  downlinkKbps?: number;
+  uplinkKbps?: number;
+}
+
+export async function nativeGetNetworkInfo(): Promise<NativeNetworkInfoResult | null> {
+  const plugin = getNativePlugin();
+  if (!plugin?.getNetworkInfo) return null;
+  try {
+    return await plugin.getNetworkInfo();
+  } catch {
+    return null;
   }
 }
 

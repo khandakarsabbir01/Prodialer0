@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Clock,
   Grid3x3,
+  LayoutDashboard,
   MessageSquare,
   Moon,
   Phone,
@@ -9,6 +10,7 @@ import {
   Settings,
   Sun,
   Users,
+  Wifi,
   X,
 } from 'lucide-react';
 import type {
@@ -16,13 +18,17 @@ import type {
   AppSettings,
   BlockedNumber,
   CallRecord,
+  CallReminder,
   Contact,
   EmergencyContact,
   ExtendedView,
   MainTab,
+  NetworkEvent,
+  NetworkSnapshot,
   RoutingRules,
   SimAccount,
   SipAccount,
+  SipEventLog,
   SmsThread,
   SpeedDialMap,
   ToastMessage,
@@ -56,6 +62,7 @@ import { DialerView } from './components/DialerView';
 import { ContactsView } from './components/ContactsView';
 import { HistoryView } from './components/HistoryView';
 import { SmsView } from './components/SmsView';
+import { DashboardView } from './components/DashboardView';
 import { SipView } from './components/SipView';
 import { SettingsView } from './components/SettingsView';
 import { ActiveCallOverlay } from './components/ActiveCallOverlay';
@@ -79,6 +86,7 @@ import {
   nativeForceReconnectSip,
   nativeGetDefaultRingtoneInfo,
   nativeGetLaunchNumber,
+  nativeGetNetworkInfo,
   nativeGetPermissionStatus,
   nativeGetSimCards,
   nativeGetSipRuntimeStatus,
@@ -113,6 +121,11 @@ import {
   type NativePermissionStatus,
   type SipRuntimeStatus,
 } from './utils/nativeBridge';
+import {
+  decryptBackupEnvelope,
+  encryptBackupPayload,
+  isEncryptedBackupEnvelope,
+} from './utils/security';
 
 const STORAGE_KEY = 'prodialer_state_v1';
 const AUTOSTART_CONFIRMED_KEY = 'prodialer_autostart_done_v1';
@@ -127,6 +140,9 @@ interface PersistedState {
   speedDial: SpeedDialMap;
   emergencyContacts: EmergencyContact[];
   settings: AppSettings;
+  callNotes?: Record<string, string>;
+  reminders?: CallReminder[];
+  sipLogs?: SipEventLog[];
 }
 
 function loadState(): PersistedState {
@@ -144,6 +160,9 @@ function loadState(): PersistedState {
       speedDial: parsed.speedDial ? parsed.speedDial : INITIAL_SPEED_DIAL,
       emergencyContacts: Array.isArray(parsed.emergencyContacts) ? parsed.emergencyContacts : INITIAL_EMERGENCY_CONTACTS,
       settings: parsed.settings ? { ...INITIAL_SETTINGS, ...parsed.settings } : INITIAL_SETTINGS,
+      callNotes: parsed.callNotes && typeof parsed.callNotes === 'object' ? parsed.callNotes : {},
+      reminders: Array.isArray(parsed.reminders) ? parsed.reminders : [],
+      sipLogs: Array.isArray(parsed.sipLogs) ? parsed.sipLogs.slice(0, 100) : [],
     };
   } catch {
     return {
@@ -156,6 +175,9 @@ function loadState(): PersistedState {
       speedDial: INITIAL_SPEED_DIAL,
       emergencyContacts: INITIAL_EMERGENCY_CONTACTS,
       settings: INITIAL_SETTINGS,
+      callNotes: {},
+      reminders: [],
+      sipLogs: [],
     };
   }
 }
@@ -172,6 +194,17 @@ export default function App() {
   const [speedDial, setSpeedDial] = useState<SpeedDialMap>(initial.speedDial);
   const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContact[]>(initial.emergencyContacts);
   const [settings, setSettings] = useState<AppSettings>(initial.settings);
+  const [callNotes, setCallNotes] = useState<Record<string, string>>(initial.callNotes ?? {});
+  const [reminders, setReminders] = useState<CallReminder[]>(initial.reminders ?? []);
+  const [sipLogs, setSipLogs] = useState<SipEventLog[]>(initial.sipLogs ?? []);
+  const [networkSnapshot, setNetworkSnapshot] = useState<NetworkSnapshot>({
+    connected: typeof navigator !== 'undefined' ? navigator.onLine : true,
+    type: 'other',
+    source: 'browser',
+  });
+  const [networkEvents, setNetworkEvents] = useState<NetworkEvent[]>([]);
+  const lastNetKeyRef = useRef<string>('');
+  const notifiedRemindersRef = useRef<Set<string>>(new Set());
   const [isLocked, setIsLocked] = useState<boolean>(initial.settings.appLockEnabled);
 
   const [activeView, setActiveView] = useState<ExtendedView>('dialer');
@@ -249,6 +282,144 @@ export default function App() {
     []
   );
 
+  const appendSipLog = useCallback(
+    (
+      level: SipEventLog['level'],
+      source: SipEventLog['source'],
+      message: string,
+      accountName?: string
+    ) => {
+      const entry: SipEventLog = {
+        id: generateId('log'),
+        timestamp: new Date().toISOString(),
+        level,
+        source,
+        accountName,
+        message,
+      };
+      setSipLogs((prev) => [entry, ...prev].slice(0, 100));
+    },
+    []
+  );
+
+  const refreshNetworkSnapshot = useCallback(async () => {
+    let next: NetworkSnapshot | null = null;
+    if (isNativeAndroid()) {
+      const nativeNet = await nativeGetNetworkInfo();
+      if (nativeNet) {
+        next = {
+          connected: nativeNet.connected,
+          validated: nativeNet.validated,
+          type: nativeNet.type || (nativeNet.connected ? 'other' : 'none'),
+          metered: nativeNet.metered,
+          downlinkMbps:
+            typeof nativeNet.downlinkKbps === 'number' && nativeNet.downlinkKbps > 0
+              ? nativeNet.downlinkKbps / 1000
+              : undefined,
+          source: 'native',
+        };
+      }
+    }
+    if (!next && typeof navigator !== 'undefined') {
+      const conn = (
+        navigator as Navigator & {
+          connection?: { type?: string; effectiveType?: string; downlink?: number; rtt?: number };
+        }
+      ).connection;
+      const connected = navigator.onLine;
+      const rawType = conn?.type || '';
+      const mappedType = !connected
+        ? 'none'
+        : rawType === 'wifi' || rawType === 'ethernet' || rawType === 'cellular'
+          ? rawType
+          : conn?.effectiveType
+            ? 'cellular'
+            : 'other';
+      next = {
+        connected,
+        type: mappedType,
+        downlinkMbps: conn?.downlink,
+        rttMs: conn?.rtt,
+        source: 'browser',
+      };
+    }
+    if (!next) return;
+    setNetworkSnapshot(next);
+    const key = `${next.connected}:${next.type}`;
+    if (lastNetKeyRef.current && lastNetKeyRef.current !== key) {
+      const detail = next.connected
+        ? `Connected via ${next.type.toUpperCase()}`
+        : 'Internet connection lost';
+      setNetworkEvents((prev) =>
+        [
+          {
+            id: generateId('net'),
+            timestamp: new Date().toISOString(),
+            connected: next.connected,
+            type: next.type,
+            detail,
+          },
+          ...prev,
+        ].slice(0, 20)
+      );
+      appendSipLog(next.connected ? 'info' : 'warning', 'network', detail);
+      if (!next.connected) {
+        pushToast(
+          settings.language === 'bn'
+            ? 'ইন্টারনেট সংযোগ বিচ্ছিন্ন হয়েছে।'
+            : 'Internet connection lost.',
+          'warning'
+        );
+      }
+    }
+    lastNetKeyRef.current = key;
+  }, [appendSipLog, pushToast, settings.language]);
+
+  useEffect(() => {
+    void refreshNetworkSnapshot();
+    const onOnline = () => void refreshNetworkSnapshot();
+    const onOffline = () => void refreshNetworkSnapshot();
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    const conn = (
+      navigator as Navigator & {
+        connection?: {
+          addEventListener?: (name: string, fn: () => void) => void;
+          removeEventListener?: (name: string, fn: () => void) => void;
+        };
+      }
+    ).connection;
+    conn?.addEventListener?.('change', onOnline);
+    const timer = window.setInterval(() => void refreshNetworkSnapshot(), 20000);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      conn?.removeEventListener?.('change', onOnline);
+      window.clearInterval(timer);
+    };
+  }, [refreshNetworkSnapshot]);
+
+  // Check due call reminders every 30s
+  useEffect(() => {
+    const checkDue = () => {
+      const now = Date.now();
+      reminders.forEach((rem) => {
+        if (rem.done || notifiedRemindersRef.current.has(rem.id)) return;
+        const dueMs = Date.parse(rem.dueAt);
+        if (Number.isFinite(dueMs) && dueMs <= now) {
+          notifiedRemindersRef.current.add(rem.id);
+          pushToast(
+            `${settings.language === 'bn' ? 'রিমাইন্ডার:' : 'Reminder:'} ${rem.callerName || rem.phoneNumber} — ${rem.note}`,
+            'info'
+          );
+        }
+      });
+    };
+    checkDue();
+    const id = window.setInterval(checkDue, 30000);
+    return () => window.clearInterval(id);
+  }, [reminders, pushToast, settings.language]);
+
   // Persist to localStorage (keep ALL call logs in memory; cap only the localStorage cache copy on native Android so quota never breaks settings/SIP)
   useEffect(() => {
     try {
@@ -262,12 +433,28 @@ export default function App() {
         speedDial,
         emergencyContacts,
         settings,
+        callNotes,
+        reminders,
+        sipLogs: sipLogs.slice(0, 100),
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // Ignore quota errors
     }
-  }, [contacts, callHistory, sipAccounts, routingRules, smsThreads, blockedNumbers, speedDial, emergencyContacts, settings]);
+  }, [
+    contacts,
+    callHistory,
+    sipAccounts,
+    routingRules,
+    smsThreads,
+    blockedNumbers,
+    speedDial,
+    emergencyContacts,
+    settings,
+    callNotes,
+    reminders,
+    sipLogs,
+  ]);
 
   // Auto-detect device/SIM country code automatically on launch
   useEffect(() => {
@@ -1458,6 +1645,11 @@ export default function App() {
       sipAccounts: sipAccounts.map((a) => ({ ...a, password: '***REDACTED***' })),
       routingRules,
       smsThreads,
+      blockedNumbers,
+      speedDial,
+      emergencyContacts,
+      callNotes,
+      reminders,
       settings,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
@@ -1469,21 +1661,84 @@ export default function App() {
     link.download = `prodialer-backup-${new Date().toISOString().slice(0, 10)}.json`;
     link.click();
     URL.revokeObjectURL(url);
+    appendSipLog('info', 'security', 'Exported standard JSON backup (SIP passwords redacted)');
     pushToast('Backup exported (SIP passwords redacted).', 'success');
   };
 
-  const handleImportBackup = async (file: File) => {
+  const handleExportEncryptedBackup = async (passphrase: string) => {
+    try {
+      const payload = {
+        app: 'ProDialer',
+        package: 'com.prodialer',
+        exportedAt: new Date().toISOString(),
+        contacts,
+        callHistory,
+        sipAccounts,
+        routingRules,
+        smsThreads,
+        blockedNumbers,
+        speedDial,
+        emergencyContacts,
+        callNotes,
+        reminders,
+        settings,
+      };
+      const envelope = await encryptBackupPayload(payload, passphrase);
+      const blob = new Blob([JSON.stringify(envelope, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `prodialer-encrypted-${new Date().toISOString().slice(0, 10)}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+      appendSipLog('success', 'security', 'Exported AES-256-GCM encrypted backup');
+      pushToast(
+        settings.language === 'bn'
+          ? 'এনক্রিপ্টেড ব্যাকআপ এক্সপোর্ট হয়েছে।'
+          : 'Encrypted backup exported (AES-256-GCM).',
+        'success'
+      );
+    } catch {
+      appendSipLog('error', 'security', 'Encrypted backup export failed');
+      pushToast('Failed to encrypt backup.', 'error');
+    }
+  };
+
+  const handleImportBackup = async (file: File, passphrase?: string) => {
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as Partial<PersistedState>;
+      let rawParsed: unknown = JSON.parse(text);
+      if (isEncryptedBackupEnvelope(rawParsed)) {
+        if (!passphrase) {
+          pushToast('Passphrase required to unlock encrypted backup.', 'warning');
+          return;
+        }
+        rawParsed = await decryptBackupEnvelope(rawParsed, passphrase);
+      }
+      const parsed = rawParsed as Partial<PersistedState>;
       if (Array.isArray(parsed.contacts)) setContacts(parsed.contacts);
       if (Array.isArray(parsed.callHistory)) setCallHistory(parsed.callHistory);
+      if (Array.isArray(parsed.sipAccounts) && parsed.sipAccounts.length > 0) {
+        const hasRealPasswords = parsed.sipAccounts.every(
+          (a) => a.password && a.password !== '***REDACTED***'
+        );
+        if (hasRealPasswords) setSipAccounts(parsed.sipAccounts);
+      }
       if (parsed.routingRules) setRoutingRules({ ...INITIAL_ROUTING_RULES, ...parsed.routingRules });
       if (Array.isArray(parsed.smsThreads)) setSmsThreads(parsed.smsThreads);
+      if (Array.isArray(parsed.blockedNumbers)) setBlockedNumbers(parsed.blockedNumbers);
+      if (parsed.speedDial) setSpeedDial(parsed.speedDial);
+      if (Array.isArray(parsed.emergencyContacts)) setEmergencyContacts(parsed.emergencyContacts);
+      if (parsed.callNotes && typeof parsed.callNotes === 'object') setCallNotes(parsed.callNotes);
+      if (Array.isArray(parsed.reminders)) setReminders(parsed.reminders);
       if (parsed.settings) setSettings({ ...INITIAL_SETTINGS, ...parsed.settings });
+      appendSipLog('success', 'security', 'Backup restored successfully');
       pushToast('Backup restored successfully.', 'success');
     } catch {
-      pushToast('Invalid backup file.', 'error');
+      appendSipLog('error', 'security', 'Backup restore failed (invalid file or wrong passphrase)');
+      pushToast('Invalid backup file or wrong passphrase.', 'error');
     }
   };
 
@@ -1618,6 +1873,7 @@ export default function App() {
   };
 
   const mainNavItems: { id: MainTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'dashboard', label: settings.language === 'bn' ? 'ড্যাশবোর্ড' : 'Home', icon: <LayoutDashboard className="w-5 h-5" /> },
     { id: 'history', label: t.tabs.history, icon: <Clock className="w-5 h-5" /> },
     { id: 'contacts', label: t.tabs.contacts, icon: <Users className="w-5 h-5" /> },
     { id: 'dialer', label: settings.language === 'bn' ? 'কিপ্যাড' : 'Keypad', icon: <Grid3x3 className="w-5 h-5" /> },
@@ -1665,6 +1921,23 @@ export default function App() {
             })}
 
             <div className="pt-3 mt-3 border-t border-[#D8E2EE] dark:border-[#1E2E4A] space-y-1">
+              <button
+                type="button"
+                onClick={() => setActiveView('sip')}
+                className={`w-full min-h-[44px] px-3.5 rounded-xl flex items-center justify-between text-sm font-medium transition-colors whitespace-nowrap ${
+                  activeView === 'sip'
+                    ? 'bg-[var(--pd-accent)] text-white'
+                    : 'text-[#52647D] dark:text-[#94A3B8] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] hover:text-[#0B1526] dark:hover:text-white'
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  <Wifi className="w-5 h-5" />
+                  {settings.language === 'bn' ? 'SIP কন্ট্রোল' : 'SIP Control'}
+                </span>
+                <span className="text-xs font-mono tabular-nums">
+                  {registeredSipCount}/{sipAccounts.length}
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={() => setActiveView('sms')}
@@ -1810,6 +2083,45 @@ export default function App() {
             </div>
           )}
 
+        {activeView === 'dashboard' && (
+          <DashboardView
+            lang={settings.language}
+            isNativeApp={nativeApp}
+            simAccounts={simAccounts}
+            sipAccounts={sipAccounts}
+            sipRuntimeStatus={sipRuntimeStatus}
+            callHistory={callHistory}
+            reminders={reminders}
+            networkSnapshot={networkSnapshot}
+            networkEvents={networkEvents}
+            onOpenDialer={() => switchTab('dialer')}
+            onOpenHistory={() => switchTab('history')}
+            onOpenSipCenter={() => switchTab('sip')}
+            onOpenSettings={() => switchTab('settings')}
+            onPlaceCall={handlePlaceCall}
+            onRefreshNetwork={() => void refreshNetworkSnapshot()}
+            onForceReconnectSip={
+              nativeApp
+                ? async () => {
+                    const ok = await nativeForceReconnectSip();
+                    appendSipLog(
+                      ok ? 'info' : 'error',
+                      'sip',
+                      ok ? 'Manual reconnect triggered from Dashboard' : 'Manual reconnect failed'
+                    );
+                    await refreshSipRuntimeStatus();
+                  }
+                : undefined
+            }
+            onToggleReminderDone={(id) =>
+              setReminders((prev) => prev.map((r) => (r.id === id ? { ...r, done: !r.done } : r)))
+            }
+            onDeleteReminder={(id) =>
+              setReminders((prev) => prev.filter((r) => r.id !== id))
+            }
+          />
+        )}
+
         {activeView === 'dialer' && (
           <DialerView
             t={t}
@@ -1890,14 +2202,50 @@ export default function App() {
             }}
             onRefreshHistory={nativeApp ? () => void handleRequestNativePermissions() : undefined}
             onOpenSipSettings={() => setActiveView('settings')}
+            callNotes={callNotes}
+            onSaveCallNote={(recordId, note) => {
+              setCallNotes((prev) => {
+                const next = { ...prev };
+                if (!note) delete next[recordId];
+                else next[recordId] = note;
+                return next;
+              });
+              pushToast(
+                settings.language === 'bn' ? 'কল নোট সংরক্ষিত হয়েছে।' : 'Call note saved.',
+                'success'
+              );
+            }}
+            onAddReminder={(phoneNumber, callerName, note, dueAt) => {
+              setReminders((prev) => [
+                {
+                  id: generateId('rem'),
+                  phoneNumber,
+                  callerName,
+                  note,
+                  dueAt,
+                  done: false,
+                  createdAt: new Date().toISOString(),
+                },
+                ...prev,
+              ]);
+              pushToast(
+                settings.language === 'bn' ? 'কল রিমাইন্ডার যোগ হয়েছে।' : 'Call reminder added.',
+                'success'
+              );
+            }}
           />
         )}
 
         {activeView === 'sip' && (
           <SipView
             t={t}
+            lang={settings.language}
             sipAccounts={sipAccounts}
             routingRules={routingRules}
+            networkSnapshot={networkSnapshot}
+            networkEvents={networkEvents}
+            sipLogs={sipLogs}
+            redactSensitiveLogs={settings.redactSensitiveLogs}
             onAddSip={handleAddSip}
             onUpdateSip={handleUpdateSip}
             onDeleteSip={handleDeleteSip}
@@ -1907,6 +2255,29 @@ export default function App() {
             onMarkSipFailed={handleMarkSipFailed}
             onUpdateRouting={setRoutingRules}
             onTestFailover={handleTestFailover}
+            onTestIncomingCall={(accountId) => {
+              const acc = sipAccounts.find((a) => a.id === accountId);
+              appendSipLog('info', 'sip', 'Triggered incoming call ring test', acc?.name);
+              handleSimulateIncoming(accountId);
+            }}
+            onTestOutgoingCall={(accountId) => {
+              const acc = sipAccounts.find((a) => a.id === accountId);
+              appendSipLog('info', 'sip', 'Opened dialer for outgoing SIP test', acc?.name);
+              setSelectedAccountId(accountId);
+              switchTab('dialer');
+              pushToast(
+                settings.language === 'bn'
+                  ? `${acc?.name ?? 'SIP'} সিলেক্ট করা হয়েছে। একটি নম্বর ডায়াল করুন।`
+                  : `${acc?.name ?? 'SIP'} selected. Dial any number to test outgoing audio.`,
+                'info'
+              );
+            }}
+            onRefreshNetwork={() => void refreshNetworkSnapshot()}
+            onClearLogs={() => {
+              setSipLogs([]);
+              pushToast('Diagnostic logs cleared.', 'info');
+            }}
+            onLogEvent={appendSipLog}
           />
         )}
 
@@ -1965,6 +2336,7 @@ export default function App() {
             onExportContactsVcf={handleExportContactsVcf}
             onImportContactsVcf={handleImportContactsVcf}
             onExportBackup={handleExportBackup}
+            onExportEncryptedBackup={handleExportEncryptedBackup}
             onImportBackup={handleImportBackup}
             onResetAllData={handleResetAllData}
             onLockNow={() => setIsLocked(true)}
@@ -2039,10 +2411,10 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Fixed Frosted Glass 4-Tab Bottom Navigation Bar: Call History | Contacts | Keypad | Settings */}
+      {/* Mobile Fixed Frosted Glass 5-Tab Bottom Navigation Bar: Home | History | Contacts | Keypad | Settings */}
       <nav
         aria-label="Mobile navigation"
-        className="pd-glass-nav lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[72px] border-t grid grid-cols-4 items-stretch pointer-events-auto"
+        className="pd-glass-nav lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[72px] border-t grid grid-cols-5 items-stretch pointer-events-auto"
       >
         {mainNavItems.map((item) => {
           const active =

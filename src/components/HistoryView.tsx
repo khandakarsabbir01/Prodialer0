@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
+  Bell,
   MoreVertical,
   PhoneIncoming,
   PhoneMissed,
@@ -8,6 +9,7 @@ import {
   PhoneOutgoing,
   RefreshCw,
   Search,
+  StickyNote,
   Trash2,
   UserPlus,
   Wifi,
@@ -61,6 +63,9 @@ interface HistoryViewProps {
   onClearHistory: () => void;
   onRefreshHistory?: () => void;
   onOpenSipSettings?: () => void;
+  callNotes?: Record<string, string>;
+  onSaveCallNote?: (recordId: string, note: string) => void;
+  onAddReminder?: (phoneNumber: string, callerName: string, note: string, dueAt: string) => void;
 }
 
 export function HistoryView({
@@ -80,11 +85,20 @@ export function HistoryView({
   onClearHistory,
   onRefreshHistory,
   onOpenSipSettings,
+  callNotes = {},
+  onSaveCallNote,
+  onAddReminder,
 }: HistoryViewProps) {
-  const [typeFilter, setTypeFilter] = useState<'all' | CallType>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | CallType | 'failed'>('all');
   const [search, setSearch] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [noteModal, setNoteModal] = useState<{ rec: CallRecord; text: string } | null>(null);
+  const [reminderModal, setReminderModal] = useState<{
+    rec: CallRecord;
+    note: string;
+    dueLocal: string;
+  } | null>(null);
   const [pendingSipCall, setPendingSipCall] = useState<{
     number: string;
     contact?: Contact;
@@ -162,16 +176,23 @@ export function HistoryView({
 
     return callHistory.filter((rec) => {
       if (!rec) return false;
-      if (typeFilter !== 'all' && rec.type !== typeFilter) return false;
+      if (typeFilter === 'failed') {
+        if (rec.type !== 'rejected' && !rec.audioFailureReason && rec.durationSec > 0) return false;
+        if (rec.type === 'incoming' && !rec.audioFailureReason) return false;
+        if (rec.type === 'missed') return false;
+      } else if (typeFilter !== 'all' && rec.type !== typeFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         (rec.callerName || '').toLowerCase().includes(q) ||
         (rec.accountLabel || '').toLowerCase().includes(q) ||
         (rec.carrierName?.toLowerCase().includes(q) ?? false) ||
+        (callNotes[rec.id]?.toLowerCase().includes(q) ?? false) ||
         (digits.length > 0 && normalizePhone(rec.phoneNumber || '').includes(digits))
       );
     });
-  }, [callHistory, typeFilter, search]);
+  }, [callHistory, typeFilter, search, callNotes]);
 
   const visibleItems = useMemo(
     () => filtered.slice(0, visibleCount),
@@ -301,8 +322,15 @@ export function HistoryView({
 
       {/* Horizontal Filter Buttons */}
       <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar">
-        {(['all', 'incoming', 'outgoing', 'missed', 'rejected'] as const).map((key) => {
-          const label = key === 'all' ? t.common.all : typeLabel(key);
+        {(['all', 'incoming', 'outgoing', 'missed', 'rejected', 'failed'] as const).map((key) => {
+          const label =
+            key === 'all'
+              ? t.common.all
+              : key === 'failed'
+                ? lang === 'bn'
+                  ? 'ব্যর্থ'
+                  : 'Failed'
+                : typeLabel(key);
           const active = typeFilter === key;
           return (
             <button
@@ -439,6 +467,12 @@ export function HistoryView({
                                   </div>
                                 );
                               })()}
+                            {callNotes[rec.id] && (
+                              <div className="mt-1 inline-flex items-center gap-1 rounded-lg bg-amber-500/12 border border-amber-500/25 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-200 max-w-full">
+                                <StickyNote className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{callNotes[rec.id]}</span>
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -465,6 +499,39 @@ export function HistoryView({
                                 >
                                   <UserPlus className="w-3.5 h-3.5" />
                                   Save Contact
+                                </button>
+                              )}
+                              {onSaveCallNote && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    setNoteModal({ rec, text: callNotes[rec.id] ?? '' });
+                                  }}
+                                  className="w-full px-3 py-2 rounded-xl flex items-center gap-2 text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]"
+                                >
+                                  <StickyNote className="w-3.5 h-3.5 text-amber-500" />
+                                  {lang === 'bn' ? 'কল নোট' : 'Call Note'}
+                                </button>
+                              )}
+                              {onAddReminder && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    const soon = new Date(Date.now() + 60 * 60 * 1000);
+                                    const pad = (n: number) => String(n).padStart(2, '0');
+                                    const local = `${soon.getFullYear()}-${pad(soon.getMonth() + 1)}-${pad(soon.getDate())}T${pad(soon.getHours())}:${pad(soon.getMinutes())}`;
+                                    setReminderModal({
+                                      rec,
+                                      note: lang === 'bn' ? 'কল ব্যাক করুন' : 'Call back',
+                                      dueLocal: local,
+                                    });
+                                  }}
+                                  className="w-full px-3 py-2 rounded-xl flex items-center gap-2 text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]"
+                                >
+                                  <Bell className="w-3.5 h-3.5 text-[var(--pd-accent)]" />
+                                  {lang === 'bn' ? 'রিমাইন্ডার' : 'Add Reminder'}
                                 </button>
                               )}
                               <button
@@ -726,6 +793,146 @@ export function HistoryView({
                   </button>
                 );
               })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Call Note Modal */}
+      {noteModal && onSaveCallNote && (
+        <div
+          className="fixed inset-0 z-50 bg-[#060B14]/55 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Call Note"
+        >
+          <div className="pd-glass-strong pd-animate-in w-full max-w-sm rounded-3xl p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9]">
+                  {lang === 'bn' ? 'কল নোট সংরক্ষণ' : 'Call Note'}
+                </h3>
+                <p className="text-xs font-mono text-[#52647D] dark:text-[#94A3B8] truncate">
+                  {noteModal.rec.callerName || noteModal.rec.phoneNumber}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNoteModal(null)}
+                className="w-9 h-9 rounded-full flex items-center justify-center text-[#52647D] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <textarea
+              rows={3}
+              value={noteModal.text}
+              onChange={(e) => setNoteModal({ ...noteModal, text: e.target.value })}
+              placeholder={lang === 'bn' ? 'এই কল সম্পর্কে নোট লিখুন...' : 'Write a note about this call...'}
+              className="pd-glass-input w-full rounded-2xl p-3 text-sm text-[#0B1220] dark:text-white"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setNoteModal(null)}
+                className="px-4 h-10 rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-semibold text-[#0B1526] dark:text-[#E2E8F0]"
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onSaveCallNote(noteModal.rec.id, noteModal.text.trim());
+                  setNoteModal(null);
+                }}
+                className="pd-glass-btn-primary px-5 h-10 rounded-xl text-white text-xs font-semibold"
+              >
+                {t.common.save}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Call Reminder Modal */}
+      {reminderModal && onAddReminder && (
+        <div
+          className="fixed inset-0 z-50 bg-[#060B14]/55 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Add Call Reminder"
+        >
+          <div className="pd-glass-strong pd-animate-in w-full max-w-sm rounded-3xl p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9]">
+                  {lang === 'bn' ? 'কল রিমাইন্ডার' : 'Call Reminder'}
+                </h3>
+                <p className="text-xs font-mono text-[#52647D] dark:text-[#94A3B8] truncate">
+                  {reminderModal.rec.callerName || reminderModal.rec.phoneNumber}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReminderModal(null)}
+                className="w-9 h-9 rounded-full flex items-center justify-center text-[#52647D] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
+                  {lang === 'bn' ? 'রিমাইন্ডার নোট' : 'Reminder Note'}
+                </label>
+                <input
+                  type="text"
+                  value={reminderModal.note}
+                  onChange={(e) => setReminderModal({ ...reminderModal, note: e.target.value })}
+                  className="pd-glass-input w-full h-11 px-3 rounded-xl text-sm text-[#0B1220] dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#52647D] dark:text-[#94A3B8] mb-1">
+                  {lang === 'bn' ? 'সময় ও তারিখ' : 'Date & Time'}
+                </label>
+                <input
+                  type="datetime-local"
+                  value={reminderModal.dueLocal}
+                  onChange={(e) => setReminderModal({ ...reminderModal, dueLocal: e.target.value })}
+                  className="pd-glass-input w-full h-11 px-3 rounded-xl text-sm font-mono text-[#0B1220] dark:text-white"
+                />
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReminderModal(null)}
+                className="px-4 h-10 rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-semibold text-[#0B1526] dark:text-[#E2E8F0]"
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const dueMs = Date.parse(reminderModal.dueLocal);
+                  const iso = Number.isFinite(dueMs)
+                    ? new Date(dueMs).toISOString()
+                    : new Date(Date.now() + 60 * 60 * 1000).toISOString();
+                  onAddReminder(
+                    reminderModal.rec.phoneNumber,
+                    reminderModal.rec.callerName || reminderModal.rec.phoneNumber,
+                    reminderModal.note.trim() || (lang === 'bn' ? 'কল ব্যাক করুন' : 'Call back'),
+                    iso
+                  );
+                  setReminderModal(null);
+                }}
+                className="pd-glass-btn-primary px-5 h-10 rounded-xl text-white text-xs font-semibold"
+              >
+                {t.common.save}
+              </button>
             </div>
           </div>
         </div>

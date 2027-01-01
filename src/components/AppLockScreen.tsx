@@ -1,5 +1,10 @@
-import { useState } from 'react';
-import { Delete, Lock } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Delete, Fingerprint, Lock } from 'lucide-react';
+import {
+  hasEnrolledBiometric,
+  isBiometricAvailable,
+  verifyBiometricUnlock,
+} from '../utils/security';
 
 interface AppLockScreenProps {
   expectedPin: string;
@@ -9,6 +14,21 @@ interface AppLockScreenProps {
 export function AppLockScreen({ expectedPin, onUnlock }: AppLockScreenProps) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState(false);
+  const [bioReady, setBioReady] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const check = async () => {
+      const enrolled = hasEnrolledBiometric();
+      if (!enrolled) return;
+      const avail = await isBiometricAvailable();
+      if (active && avail) setBioReady(true);
+    };
+    void check();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const pressDigit = (d: string) => {
     setError(false);
@@ -22,6 +42,16 @@ export function AppLockScreen({ expectedPin, onUnlock }: AppLockScreenProps) {
         setError(true);
         window.setTimeout(() => setPin(''), 350);
       }
+    }
+  };
+
+  const handleBiometric = async () => {
+    const ok = await verifyBiometricUnlock();
+    if (ok) {
+      onUnlock();
+    } else {
+      setError(true);
+      window.setTimeout(() => setError(false), 1200);
     }
   };
 
@@ -42,7 +72,7 @@ export function AppLockScreen({ expectedPin, onUnlock }: AppLockScreenProps) {
       </div>
       <h2 className="relative z-10 text-xl font-bold tracking-tight">ProDialer Locked</h2>
       <p className="relative z-10 text-xs text-[#AAB7CC] mt-1">
-        {error ? 'Incorrect PIN. Please try again.' : 'Enter your 4-digit security PIN'}
+        {error ? 'Authentication failed. Please try again.' : 'Enter your 4-digit security PIN'}
       </p>
 
       <div className="relative z-10 flex items-center gap-3 my-7">
@@ -71,7 +101,18 @@ export function AppLockScreen({ expectedPin, onUnlock }: AppLockScreenProps) {
             {d}
           </button>
         ))}
-        <div />
+        {bioReady ? (
+          <button
+            type="button"
+            onClick={() => void handleBiometric()}
+            aria-label="Unlock with fingerprint"
+            className="h-14 rounded-2xl bg-blue-500/20 hover:bg-blue-500/30 active:scale-95 border border-blue-400/35 backdrop-blur-md flex items-center justify-center text-blue-300 transition-transform duration-150 cursor-pointer"
+          >
+            <Fingerprint className="w-6 h-6" />
+          </button>
+        ) : (
+          <div />
+        )}
         <button
           type="button"
           onClick={() => pressDigit('0')}

@@ -1,4 +1,4 @@
-export type MainTab = 'dialer' | 'contacts' | 'history' | 'sip' | 'settings';
+export type MainTab = 'dashboard' | 'dialer' | 'contacts' | 'history' | 'sip' | 'settings';
 export type ExtendedView = MainTab | 'sms' | 'blueprint';
 
 export type ThemeMode = 'system' | 'dark' | 'light';
@@ -234,4 +234,41 @@ export interface ToastMessage {
   id: string;
   text: string;
   kind: 'info' | 'success' | 'warning' | 'error';
+}
+
+export interface CallReminder {
+  id: string;
+  phoneNumber: string;
+  callerName: string;
+  note: string;
+  dueAt: string;
+  done: boolean;
+  createdAt: string;
+}
+
+export interface SipEventLog {
+  id: string;
+  timestamp: string;
+  level: 'info' | 'success' | 'warning' | 'error';
+  source: 'sip' | 'network' | 'audio' | 'security' | 'system';
+  accountName?: string;
+  message: string;
+}
+
+export interface NetworkEvent {
+  id: string;
+  timestamp: string;
+  connected: boolean;
+  type: string;
+  detail: string;
+}
+
+export interface NetworkSnapshot {
+  connected: boolean;
+  validated?: boolean;
+  type: 'wifi' | 'cellular' | 'ethernet' | 'vpn' | 'other' | 'none' | string;
+  metered?: boolean;
+  downlinkMbps?: number;
+  rttMs?: number;
+  source: 'native' | 'browser';
 }

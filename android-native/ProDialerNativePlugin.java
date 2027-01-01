@@ -12,6 +12,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -2089,5 +2092,61 @@ public class ProDialerNativePlugin extends Plugin {
             res.put("error", e.getMessage());
             call.resolve(res);
         }
+    }
+
+    @PluginMethod
+    public void getNetworkInfo(PluginCall call) {
+        JSObject res = new JSObject();
+        res.put("connected", false);
+        res.put("type", "none");
+        res.put("metered", false);
+        res.put("downlinkKbps", 0);
+        res.put("uplinkKbps", 0);
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve(res);
+            return;
+        }
+        try {
+            ConnectivityManager cm =
+                (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                call.resolve(res);
+                return;
+            }
+            Network active = cm.getActiveNetwork();
+            if (active == null) {
+                call.resolve(res);
+                return;
+            }
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            if (caps == null) {
+                call.resolve(res);
+                return;
+            }
+            boolean hasInternet =
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            boolean validated = Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+            String type = "other";
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                type = "wifi";
+            } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                type = "cellular";
+            } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                type = "ethernet";
+            } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                type = "vpn";
+            }
+            res.put("connected", hasInternet);
+            res.put("validated", validated);
+            res.put("type", type);
+            res.put("metered", cm.isActiveNetworkMetered());
+            res.put("downlinkKbps", caps.getLinkDownstreamBandwidthKbps());
+            res.put("uplinkKbps", caps.getLinkUpstreamBandwidthKbps());
+        } catch (Exception e) {
+            res.put("error", e.getMessage());
+        }
+        call.resolve(res);
     }
 }
