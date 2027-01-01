@@ -402,9 +402,13 @@ export function SettingsView({
                   defaultSimId: e.target.value as 'sim-1' | 'sim-2' | 'ask',
                 })
               }
-              className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm text-[#0B1526] dark:text-[#F1F5F9]"
+              className="pd-glass-input w-full h-11 px-3 rounded-xl text-sm text-[#0B1220] dark:text-white"
             >
-              <option value="ask">No default · Ask every time</option>
+              <option value="ask">
+                {settings.language === 'bn'
+                  ? 'কোনো ডিফল্ট নেই · প্রতিবার জিজ্ঞাসা করবে'
+                  : 'No default · Ask every time'}
+              </option>
               {simAccounts.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.label} · {s.carrier}
@@ -417,10 +421,23 @@ export function SettingsView({
               Default Calling Account
             </label>
             <select
-              value={settings.defaultAccountId}
+              value={
+                settings.defaultAccountId === 'none' ||
+                settings.defaultAccountId === 'ask' ||
+                !settings.defaultAccountId ||
+                (!simAccounts.some((s) => s.id === settings.defaultAccountId) &&
+                  !sipAccounts.some((s) => s.id === settings.defaultAccountId))
+                  ? 'none'
+                  : settings.defaultAccountId
+              }
               onChange={(e) => onUpdateSettings({ defaultAccountId: e.target.value })}
-              className="w-full h-11 px-3 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm text-[#0B1526] dark:text-[#F1F5F9]"
+              className="pd-glass-input w-full h-11 px-3 rounded-xl text-sm text-[#0B1220] dark:text-white"
             >
+              <option value="none">
+                {settings.language === 'bn'
+                  ? 'কোনোটিই না (None · প্রতিবার জিজ্ঞাসা করবে)'
+                  : 'None · No default (Ask every time)'}
+              </option>
               {simAccounts.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.label} · {s.carrier}

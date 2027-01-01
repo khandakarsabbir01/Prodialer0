@@ -321,7 +321,7 @@ export function SettingsToolsModals({
                     <button
                       type="button"
                       onClick={() => {
-                        onPlaceCall(item.number, 'sim-1');
+                        onPlaceCall(item.number, settings.defaultAccountId || 'none');
                         onClose();
                       }}
                       className="min-w-[38px] min-h-[38px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-center"

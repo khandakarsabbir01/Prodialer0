@@ -174,7 +174,7 @@ export default function App() {
   const [activeView, setActiveView] = useState<ExtendedView>('dialer');
   const [dialNumber, setDialNumber] = useState('');
   const [selectedAccountId, setSelectedAccountId] = useState<string>(
-    initial.settings.defaultAccountId || 'sim-1'
+    initial.settings.defaultAccountId || 'none'
   );
   const [activeThreadId, setActiveThreadId] = useState<string | null>(
     initial.smsThreads[0]?.id ?? null
@@ -196,6 +196,11 @@ export default function App() {
     number: string;
     contact?: Contact;
   } | null>(null);
+  const [pendingAccountCall, setPendingAccountCall] = useState<{
+    number: string;
+    contact?: Contact;
+  } | null>(null);
+  const [rememberDefaultAccountGlobal, setRememberDefaultAccountGlobal] = useState(false);
   const [sipUnavailablePrompt, setSipUnavailablePrompt] = useState<{
     number: string;
     sipName: string;
@@ -668,13 +673,19 @@ export default function App() {
         return;
       }
 
-      // If caller tapped a SIM/contact/history call while "Ask every time" is active
+      // If no default calling account is set (or explicitly 'none'), ask user to pick any SIM or SIP
+      if (accountId === 'none' || !accountId) {
+        setRememberDefaultAccountGlobal(false);
+        setPendingAccountCall({ number: clean, contact });
+        return;
+      }
+
+      // If caller tapped a SIM call while "Ask every time" is active
       if (
         !sipAcc &&
+        accountId === 'ask' &&
         settings.defaultSimId === 'ask' &&
-        simAccounts.filter((s) => s.enabled).length > 1 &&
-        !contact &&
-        accountId === 'ask'
+        simAccounts.filter((s) => s.enabled).length > 1
       ) {
         setRememberDefaultSimGlobal(false);
         setPendingSimCall({ number: clean, contact });
@@ -1249,6 +1260,11 @@ export default function App() {
 
   const handleDeleteSip = (id: string) => {
     setSipAccounts((prev) => prev.filter((a) => a.id !== id));
+    setSettings((prev) => ({
+      ...prev,
+      defaultAccountId: prev.defaultAccountId === id ? 'none' : prev.defaultAccountId,
+      defaultSipId: prev.defaultSipId === id ? '' : prev.defaultSipId,
+    }));
     pushToast('SIP account removed', 'info');
   };
 
@@ -1911,15 +1927,20 @@ export default function App() {
             blockedNumbers={blockedNumbers}
             speedDial={speedDial}
             emergencyContacts={emergencyContacts}
-            onUpdateSettings={(patch) =>
-              setSettings((prev) => ({ ...prev, ...patch }))
-            }
+            onUpdateSettings={(patch) => {
+              setSettings((prev) => ({ ...prev, ...patch }));
+              if (patch.defaultAccountId !== undefined) {
+                setSelectedAccountId(patch.defaultAccountId);
+              }
+            }}
             onAddBlocked={handleAddBlocked}
             onRemoveBlocked={handleRemoveBlocked}
             onUpdateSpeedDial={handleUpdateSpeedDial}
             onAddEmergency={handleAddEmergency}
             onRemoveEmergency={handleRemoveEmergency}
-            onCallVoicemail={() => handlePlaceCall(settings.voicemailNumber, 'sim-1')}
+            onCallVoicemail={() =>
+              handlePlaceCall(settings.voicemailNumber, settings.defaultAccountId || 'none')
+            }
             onPlaceCall={handlePlaceCall}
             onExportContactsVcf={handleExportContactsVcf}
             onImportContactsVcf={handleImportContactsVcf}
@@ -2196,6 +2217,114 @@ export default function App() {
               />
               <span className="text-xs font-medium text-[#52647D] dark:text-[#94A3B8]">
                 Set as default SIM for future calls
+              </span>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* Global Calling Account Picker Modal (when Default Calling Account is set to None) */}
+      {pendingAccountCall && (
+        <div
+          className="fixed inset-0 z-50 bg-[#060B14]/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Choose calling account"
+        >
+          <div className="pd-glass-strong pd-animate-in w-full max-w-sm rounded-3xl p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-[#0B1220] dark:text-white">
+                  {settings.language === 'bn'
+                    ? 'কলিং একাউন্ট বাছাই করুন'
+                    : 'Choose calling account'}
+                </h3>
+                <p className="text-xs font-mono text-slate-500 dark:text-[#AAB7CC]">
+                  {pendingAccountCall.number}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingAccountCall(null)}
+                className="w-9 h-9 rounded-full flex items-center justify-center text-slate-500 dark:text-[#AAB7CC] hover:bg-slate-900/5 dark:hover:bg-white/10"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2 max-h-[55vh] overflow-y-auto">
+              {simAccounts
+                .filter((s) => s.enabled)
+                .map((sim) => (
+                  <button
+                    key={sim.id}
+                    type="button"
+                    onClick={() => {
+                      if (rememberDefaultAccountGlobal) {
+                        setSettings((prev) => ({ ...prev, defaultAccountId: sim.id }));
+                        setSelectedAccountId(sim.id);
+                      }
+                      const target = pendingAccountCall;
+                      setPendingAccountCall(null);
+                      handlePlaceCall(target.number, sim.id, target.contact);
+                    }}
+                    className="pd-glass-subtle w-full h-14 px-4 rounded-2xl hover:border-emerald-500/60 flex items-center gap-3 transition-colors cursor-pointer"
+                  >
+                    <div className="w-9 h-9 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                      <Phone className="w-4 h-4" />
+                    </div>
+                    <div className="text-left min-w-0">
+                      <div className="text-sm font-bold text-[#0B1220] dark:text-white truncate">
+                        {sim.label}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-[#AAB7CC] truncate">
+                        {sim.carrier}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              {sipAccounts
+                .filter((s) => s.enabled && s.callMode !== 'incoming_only')
+                .map((sip) => (
+                  <button
+                    key={sip.id}
+                    type="button"
+                    onClick={() => {
+                      if (rememberDefaultAccountGlobal) {
+                        setSettings((prev) => ({ ...prev, defaultAccountId: sip.id }));
+                        setSelectedAccountId(sip.id);
+                      }
+                      const target = pendingAccountCall;
+                      setPendingAccountCall(null);
+                      handlePlaceCall(target.number, sip.id, target.contact);
+                    }}
+                    className="pd-glass-subtle w-full h-14 px-4 rounded-2xl hover:border-[#3B82F6]/60 flex items-center gap-3 transition-colors cursor-pointer"
+                  >
+                    <div className="w-9 h-9 rounded-full bg-[#3B82F6] text-white flex items-center justify-center shrink-0 text-[11px] font-bold">
+                      SIP
+                    </div>
+                    <div className="text-left min-w-0">
+                      <div className="text-sm font-bold text-[#0B1220] dark:text-white truncate">
+                        {sip.name}
+                      </div>
+                      <div className="text-xs font-mono text-slate-500 dark:text-[#AAB7CC] truncate">
+                        {sip.username}@{sip.domain}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+            </div>
+            <label className="flex items-center gap-2.5 pt-1 px-1 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberDefaultAccountGlobal}
+                onChange={(e) => setRememberDefaultAccountGlobal(e.target.checked)}
+                className="w-4 h-4 accent-[var(--pd-accent)] rounded"
+              />
+              <span className="text-xs font-medium text-slate-600 dark:text-[#AAB7CC]">
+                {settings.language === 'bn'
+                  ? 'পরবর্তী কলের জন্য ডিফল্ট হিসেবে সেট করুন'
+                  : 'Set as default calling account'}
               </span>
             </label>
           </div>

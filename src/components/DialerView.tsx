@@ -268,11 +268,18 @@ export function DialerView({
       if (digit === '0') {
         applyDialNumber(dialNumberRef.current + '+');
       } else if (digit === '1' && voicemailNumber) {
-        onPlaceCall(voicemailNumber, enabledSims[0]?.id ?? 'sim-1');
+        onPlaceCall(
+          voicemailNumber,
+          defaultSimId === 'ask' ? 'ask' : enabledSims.find((s) => s.id === defaultSimId)?.id ?? 'none'
+        );
       } else if (speedDial[digit]) {
         const contact = contacts.find((c) => c.id === speedDial[digit]);
         if (contact) {
-          onPlaceCall(contact.phone, enabledSims[0]?.id ?? 'sim-1', contact);
+          onPlaceCall(
+            contact.phone,
+            defaultSimId === 'ask' ? 'ask' : enabledSims.find((s) => s.id === defaultSimId)?.id ?? 'none',
+            contact
+          );
         }
       }
     }, 480);

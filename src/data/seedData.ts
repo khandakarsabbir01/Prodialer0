@@ -456,7 +456,7 @@ export const INITIAL_SMS_THREADS: SmsThread[] = [
 ];
 
 export const INITIAL_SETTINGS: AppSettings = {
-  defaultAccountId: 'sim-1',
+  defaultAccountId: 'none',
   defaultSimId: 'ask',
   defaultSipId: 'sip-1',
   autoRegistration: true,
