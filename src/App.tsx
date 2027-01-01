@@ -65,6 +65,7 @@ import { SmsView } from './components/SmsView';
 import { DashboardView } from './components/DashboardView';
 import { SipView } from './components/SipView';
 import { SettingsView } from './components/SettingsView';
+import { AppUpdateDialog } from './components/AppUpdateDialog';
 import { ActiveCallOverlay } from './components/ActiveCallOverlay';
 import { AppLockScreen } from './components/AppLockScreen';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
@@ -2350,6 +2351,7 @@ export default function App() {
               appUpdate.checkForUpdates();
             }}
             onApplyUpdate={appUpdate.applyUpdate}
+            appUpdate={appUpdate}
             isNativeApp={nativeApp}
             nativePermissions={nativePerms}
             sipRuntimeStatus={sipRuntimeStatus}
@@ -2808,23 +2810,30 @@ export default function App() {
       {/* Offline Status Banner */}
       <OfflineBanner />
 
-      {/* App Update Available Banner */}
-      {appUpdate.updateAvailable && (
+      {/* App Update Available Banner (shown when dialog is minimized/closed) */}
+      {appUpdate.updateAvailable && !appUpdate.dialogOpen && (
         <div
           role="status"
           className="pd-glass-strong fixed bottom-20 lg:bottom-5 right-4 z-50 flex items-center gap-3 rounded-2xl text-[#0B1220] dark:text-white px-4 py-3"
         >
-          <span className="text-xs font-medium">New update available</span>
+          <span className="text-xs font-medium">
+            {settings.language === 'bn'
+              ? `নতুন আপডেট${appUpdate.latestVersionName ? ` v${appUpdate.latestVersionName}` : ''}`
+              : `New update${appUpdate.latestVersionName ? ` v${appUpdate.latestVersionName}` : ''}`}
+          </span>
           <button
             type="button"
-            onClick={appUpdate.applyUpdate}
+            onClick={appUpdate.openDialog}
             className="pd-glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            Update Now
+            {settings.language === 'bn' ? 'আপডেট করুন' : 'Update Now'}
           </button>
         </div>
       )}
+
+      {/* Full Premium Glass App Update Dialog */}
+      <AppUpdateDialog lang={settings.language} state={appUpdate} />
 
       {/* Non-blocking Frosted Glass Toast Messages */}
       {toasts.length > 0 && (

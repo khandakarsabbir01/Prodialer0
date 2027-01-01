@@ -81,6 +81,8 @@ jobs:
           cp android-native/ProDialerSipEngine.java "$JAVA_DIR/ProDialerSipEngine.java"
           cp android-native/ProDialerSipKeepAliveService.java "$JAVA_DIR/ProDialerSipKeepAliveService.java"
           cp android-native/ProDialerBootReceiver.java "$JAVA_DIR/ProDialerBootReceiver.java"
+          cp android-native/ProDialerUpdater.java "$JAVA_DIR/ProDialerUpdater.java"
+          cp android-native/ProDialerUpdateJobService.java "$JAVA_DIR/ProDialerUpdateJobService.java"
           ls -la "$JAVA_DIR"
 
       - name: Configure ProDialer icons, version, and Android permissions
@@ -201,6 +203,7 @@ jobs:
               "android.permission.BLUETOOTH_CONNECT",
               "android.permission.MANAGE_OWN_CALLS",
               "android.permission.ANSWER_PHONE_CALLS",
+              "android.permission.REQUEST_INSTALL_PACKAGES",
           ]
 
           insert_lines = []
@@ -330,7 +333,39 @@ jobs:
           if "ProDialerSipKeepAliveService" not in text and "</application>" in text:
               text = text.replace("</application>", sip_service + "\n    </application>", 1)
 
+          updater_service = """
+              <service
+                  android:name=".ProDialerUpdateJobService"
+                  android:permission="android.permission.BIND_JOB_SERVICE"
+                  android:exported="false" />"""
+
+          if "ProDialerUpdateJobService" not in text and "</application>" in text:
+              text = text.replace("</application>", updater_service + "\n    </application>", 1)
+
           manifest_path.write_text(text, encoding="utf-8")
+
+          # Ensure Capacitor FileProvider allows sharing cache/updates/ APK with Package Installer
+          fp_path = Path("android/app/src/main/res/xml/file_paths.xml")
+          fp_path.parent.mkdir(parents=True, exist_ok=True)
+          if fp_path.exists():
+              fp_text = fp_path.read_text(encoding="utf-8")
+              if 'path="updates/"' not in fp_text and "</paths>" in fp_text:
+                  fp_text = fp_text.replace(
+                      "</paths>",
+                      '    <cache-path name="prodialer_updates" path="updates/" />\n</paths>',
+                      1,
+                  )
+                  fp_path.write_text(fp_text, encoding="utf-8")
+          else:
+              fp_path.write_text(
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<paths xmlns:android="http://schemas.android.com/apk/res/android">\n'
+                  '    <external-path name="my_images" path="." />\n'
+                  '    <cache-path name="my_cache_images" path="." />\n'
+                  '    <cache-path name="prodialer_updates" path="updates/" />\n'
+                  '</paths>\n',
+                  encoding="utf-8",
+              )
           PY
 
       - name: Build Debug APK
@@ -353,6 +388,40 @@ jobs:
           compression-level: 0
           retention-days: 30
 
+      - name: Generate SHA-256 and update-manifest.json
+        env:
+          BUILD_NUM: ${{ github.run_number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG_NAME="v1.0.${BUILD_NUM}"
+          APK_SHA256="$(sha256sum ProDialer-debug.apk | awk '{print $1}')"
+          APK_SIZE="$(stat -c%s ProDialer-debug.apk)"
+          echo "${APK_SHA256}  ProDialer-debug.apk" > ProDialer-debug.apk.sha256
+          python3 - <<PY
+          import json, os, datetime
+          repo = os.environ["REPO"]
+          build_num = int(os.environ["BUILD_NUM"])
+          tag = f"v1.0.{build_num}"
+          manifest = {
+              "app": "ProDialer",
+              "applicationId": "com.prodialer",
+              "developer": "Khandaker Sabbir Hossain",
+              "tagName": tag,
+              "versionName": f"1.0.{build_num}",
+              "versionCode": build_num,
+              "minSupportedVersionCode": 1,
+              "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/ProDialer-debug.apk",
+              "apkSize": int("${APK_SIZE}"),
+              "sha256": "${APK_SHA256}",
+              "releaseNotes": f"ProDialer {tag} update with stability, security, and calling improvements.",
+              "publishedAt": datetime.datetime.utcnow().isoformat() + "Z",
+          }
+          with open("update-manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+          print(json.dumps(manifest, indent=2))
+          PY
+
       - name: Publish direct APK to GitHub Releases
         continue-on-error: true
         env:
@@ -360,10 +429,10 @@ jobs:
           TAG_NAME: v1.0.${{ github.run_number }}
         run: |
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" ProDialer-debug.apk --clobber
+            gh release upload "$TAG_NAME" ProDialer-debug.apk ProDialer-debug.apk.sha256 update-manifest.json --clobber
           else
-            gh release create "$TAG_NAME" ProDialer-debug.apk \
+            gh release create "$TAG_NAME" ProDialer-debug.apk ProDialer-debug.apk.sha256 update-manifest.json \
               --title "ProDialer $TAG_NAME" \
-              --notes "Direct APK download (no ZIP extraction needed)." \
+              --notes "ProDialer $TAG_NAME — Direct verified APK download (includes SHA-256 checksum and update-manifest.json)." \
               --latest
           fi

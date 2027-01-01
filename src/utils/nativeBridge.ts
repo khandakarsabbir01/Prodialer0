@@ -146,6 +146,28 @@ interface NativePluginApi {
     uplinkKbps?: number;
     error?: string;
   }>;
+  getUpdateSettings?: () => Promise<NativeUpdateSettings>;
+  setUpdateSettings?: (payload: {
+    autoCheck: boolean;
+    autoDownloadWifi: boolean;
+    allowMobileData: boolean;
+  }) => Promise<NativeUpdateSettings>;
+  checkForAppUpdate?: () => Promise<NativeUpdateReleaseInfo>;
+  skipAppUpdateVersion?: (payload: { versionCode: number }) => Promise<{ ok: boolean }>;
+  startAppUpdateDownload?: (payload: {
+    url: string;
+    sha256?: string;
+    size?: number;
+    resume?: boolean;
+  }) => Promise<{ started: boolean; error?: string }>;
+  pauseAppUpdateDownload?: () => Promise<{ ok: boolean }>;
+  cancelAppUpdateDownload?: () => Promise<{ ok: boolean }>;
+  installAppUpdate?: () => Promise<{
+    started: boolean;
+    needsPermission?: boolean;
+    error?: string;
+  }>;
+  openInstallPermissionSettings?: () => Promise<{ opened: boolean }>;
   placeSipCall: (payload: {
     accountId?: string;
     name?: string;
@@ -174,7 +196,7 @@ interface NativePluginApi {
   setNativeCallHold: (payload: { hold: boolean }) => Promise<{ ok: boolean }>;
   sendNativeDtmf: (payload: { digit: string }) => Promise<{ ok: boolean }>;
   addListener?: (
-    eventName: 'nativeCallState' | 'sipRegistrationState',
+    eventName: 'nativeCallState' | 'sipRegistrationState' | 'appUpdateProgress',
     listenerFunc: (event: any) => void
   ) =>
     | { remove: () => Promise<void> | void }
@@ -807,7 +829,7 @@ export async function nativeSendDtmf(digit: string): Promise<boolean> {
 type RemovableHandle = { remove?: () => Promise<void> | void };
 
 function subscribePluginEvent<T>(
-  eventName: 'nativeCallState' | 'sipRegistrationState',
+  eventName: 'nativeCallState' | 'sipRegistrationState' | 'appUpdateProgress',
   cb: (event: T) => void
 ): () => void {
   const plugin = getNativePlugin();
@@ -865,4 +887,176 @@ export function subscribeSipRegistrationState(
   cb: (event: NativeSipRegistrationEvent) => void
 ): () => void {
   return subscribePluginEvent<NativeSipRegistrationEvent>('sipRegistrationState', cb);
+}
+
+export type AppUpdateDownloadState =
+  | 'idle'
+  | 'downloading'
+  | 'paused'
+  | 'verifying'
+  | 'ready'
+  | 'error'
+  | 'cancelled';
+
+export interface AppUpdateProgressEvent {
+  state: AppUpdateDownloadState;
+  downloadedBytes: number;
+  totalBytes: number;
+  speedBps: number;
+  percent: number;
+  message?: string;
+  error?: string;
+}
+
+export interface NativeUpdateReleaseInfo {
+  ok?: boolean;
+  offline?: boolean;
+  updateAvailable: boolean;
+  currentVersionCode?: number;
+  currentVersionName?: string;
+  tagName?: string;
+  versionName?: string;
+  versionCode?: number;
+  minSupportedVersionCode?: number;
+  apkUrl?: string;
+  apkSize?: number;
+  sha256?: string;
+  releaseNotes?: string;
+  publishedAt?: string;
+  checkedAtMs?: number;
+  error?: string;
+}
+
+export interface NativeUpdateSettings {
+  autoCheck: boolean;
+  autoDownloadWifi: boolean;
+  allowMobileData: boolean;
+  lastCheckedMs: number;
+  currentVersionName: string;
+  currentVersionCode: number;
+  latestVersionName: string;
+  latestVersionCode: number;
+  latestTag: string;
+  latestNotes: string;
+  latestSize: number;
+  latestApkUrl: string;
+  latestSha256: string;
+  minSupportedVersionCode: number;
+  skippedVersionCode: number;
+  canRequestInstallPackages: boolean;
+  downloadState: AppUpdateDownloadState;
+  downloadedBytes: number;
+  totalBytes: number;
+  speedBps: number;
+  lastDownloadError: string;
+}
+
+export async function nativeGetUpdateSettings(): Promise<NativeUpdateSettings | null> {
+  const plugin = getNativePlugin();
+  if (!plugin?.getUpdateSettings) return null;
+  try {
+    return await plugin.getUpdateSettings();
+  } catch {
+    return null;
+  }
+}
+
+export async function nativeSetUpdateSettings(payload: {
+  autoCheck: boolean;
+  autoDownloadWifi: boolean;
+  allowMobileData: boolean;
+}): Promise<NativeUpdateSettings | null> {
+  const plugin = getNativePlugin();
+  if (!plugin?.setUpdateSettings) return null;
+  try {
+    return await plugin.setUpdateSettings(payload);
+  } catch {
+    return null;
+  }
+}
+
+export async function nativeCheckForAppUpdate(): Promise<NativeUpdateReleaseInfo | null> {
+  const plugin = getNativePlugin();
+  if (!plugin?.checkForAppUpdate) return null;
+  try {
+    return await plugin.checkForAppUpdate();
+  } catch {
+    return null;
+  }
+}
+
+export async function nativeSkipAppUpdateVersion(versionCode: number): Promise<void> {
+  const plugin = getNativePlugin();
+  if (!plugin?.skipAppUpdateVersion) return;
+  try {
+    await plugin.skipAppUpdateVersion({ versionCode });
+  } catch {
+    // Ignore errors
+  }
+}
+
+export async function nativeStartAppUpdateDownload(payload: {
+  url: string;
+  sha256?: string;
+  size?: number;
+  resume?: boolean;
+}): Promise<{ started: boolean; error?: string }> {
+  const plugin = getNativePlugin();
+  if (!plugin?.startAppUpdateDownload) return { started: false, error: 'Updater unavailable' };
+  try {
+    return await plugin.startAppUpdateDownload(payload);
+  } catch {
+    return { started: false, error: 'Could not start download' };
+  }
+}
+
+export async function nativePauseAppUpdateDownload(): Promise<void> {
+  const plugin = getNativePlugin();
+  if (!plugin?.pauseAppUpdateDownload) return;
+  try {
+    await plugin.pauseAppUpdateDownload();
+  } catch {
+    // Ignore errors
+  }
+}
+
+export async function nativeCancelAppUpdateDownload(): Promise<void> {
+  const plugin = getNativePlugin();
+  if (!plugin?.cancelAppUpdateDownload) return;
+  try {
+    await plugin.cancelAppUpdateDownload();
+  } catch {
+    // Ignore errors
+  }
+}
+
+export async function nativeInstallAppUpdate(): Promise<{
+  started: boolean;
+  needsPermission?: boolean;
+  error?: string;
+}> {
+  const plugin = getNativePlugin();
+  if (!plugin?.installAppUpdate) return { started: false, error: 'Installer unavailable' };
+  try {
+    return await plugin.installAppUpdate();
+  } catch {
+    return { started: false, error: 'Could not open installer' };
+  }
+}
+
+export async function nativeOpenInstallPermissionSettings(): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (!plugin?.openInstallPermissionSettings) return false;
+  try {
+    const res = await plugin.openInstallPermissionSettings();
+    return Boolean(res.opened);
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeAppUpdateProgress(
+  cb: (event: AppUpdateProgressEvent) => void
+): () => void {
+  return subscribePluginEvent<AppUpdateProgressEvent>('appUpdateProgress', cb);
 }

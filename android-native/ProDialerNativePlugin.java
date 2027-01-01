@@ -163,6 +163,19 @@ public class ProDialerNativePlugin extends Plugin {
                     notifyListeners("nativeCallState", sipSnapshotToJs(snap), true);
                 }
             });
+
+            ProDialerUpdater updater = ProDialerUpdater.getInstance(ctx);
+            updater.setProgressListener(payload -> {
+                try {
+                    notifyListeners("appUpdateProgress", JSObject.fromJSONObject(payload), true);
+                } catch (Exception ignored) {
+                }
+            });
+            updater.syncBackgroundJob(
+                updater.isAutoCheckEnabled(),
+                updater.isAutoDownloadWifiEnabled(),
+                updater.isAllowMobileDataEnabled()
+            );
         }
     }
 
@@ -171,6 +184,10 @@ public class ProDialerNativePlugin extends Plugin {
         ProDialerInCallService.setListener(null);
         ProDialerSipEngine engine = ProDialerSipEngine.peekInstance();
         if (engine != null) engine.setListener(null);
+        Context ctx = getContext();
+        if (ctx != null) {
+            ProDialerUpdater.getInstance(ctx).setProgressListener(null);
+        }
         super.handleOnDestroy();
     }
 
@@ -2147,6 +2164,156 @@ public class ProDialerNativePlugin extends Plugin {
         } catch (Exception e) {
             res.put("error", e.getMessage());
         }
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void getUpdateSettings(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve(new JSObject());
+            return;
+        }
+        try {
+            JSONObject obj = ProDialerUpdater.getInstance(ctx).getUpdateSettings();
+            call.resolve(JSObject.fromJSONObject(obj));
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("error", e.getMessage());
+            call.resolve(res);
+        }
+    }
+
+    @PluginMethod
+    public void setUpdateSettings(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve(new JSObject());
+            return;
+        }
+        boolean autoCheck = Boolean.TRUE.equals(call.getBoolean("autoCheck", true));
+        boolean autoDownloadWifi = Boolean.TRUE.equals(call.getBoolean("autoDownloadWifi", false));
+        boolean allowMobileData = Boolean.TRUE.equals(call.getBoolean("allowMobileData", true));
+        ProDialerUpdater updater = ProDialerUpdater.getInstance(ctx);
+        updater.saveUpdateSettings(autoCheck, autoDownloadWifi, allowMobileData);
+        try {
+            call.resolve(JSObject.fromJSONObject(updater.getUpdateSettings()));
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            call.resolve(res);
+        }
+    }
+
+    @PluginMethod
+    public void checkForAppUpdate(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            res.put("error", "Context unavailable");
+            call.resolve(res);
+            return;
+        }
+        sipExecutor.execute(() -> {
+            try {
+                ProDialerUpdater updater = ProDialerUpdater.getInstance(ctx);
+                ProDialerUpdater.ReleaseInfo info = updater.checkForUpdatesSync();
+                JSObject js = JSObject.fromJSONObject(info.toJson());
+                js.put("ok", true);
+                js.put("offline", false);
+                call.resolve(js);
+            } catch (Exception e) {
+                JSObject res = new JSObject();
+                res.put("ok", false);
+                res.put("updateAvailable", false);
+                res.put("offline", !ProDialerUpdater.getInstance(ctx).isNetworkAvailable());
+                res.put("error", e.getMessage() != null ? e.getMessage() : "Could not reach GitHub Releases.");
+                call.resolve(res);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void skipAppUpdateVersion(PluginCall call) {
+        Context ctx = getContext();
+        int versionCode = call.getInt("versionCode", 0);
+        if (ctx != null && versionCode > 0) {
+            ProDialerUpdater.getInstance(ctx).skipVersion(versionCode);
+        }
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void startAppUpdateDownload(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            JSObject res = new JSObject();
+            res.put("started", false);
+            res.put("error", "Context unavailable");
+            call.resolve(res);
+            return;
+        }
+        String url = call.getString("url", "").trim();
+        String sha256 = call.getString("sha256", "").trim();
+        long size = call.getLong("size", 0L);
+        boolean resume = Boolean.TRUE.equals(call.getBoolean("resume", false));
+        ProDialerUpdater.getInstance(ctx).startDownload(url, sha256, size, resume);
+        JSObject res = new JSObject();
+        res.put("started", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void pauseAppUpdateDownload(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            ProDialerUpdater.getInstance(ctx).pauseDownload();
+        }
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void cancelAppUpdateDownload(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            ProDialerUpdater.getInstance(ctx).cancelDownload();
+        }
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void installAppUpdate(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            JSObject res = new JSObject();
+            res.put("started", false);
+            res.put("error", "Context unavailable");
+            call.resolve(res);
+            return;
+        }
+        try {
+            call.resolve(JSObject.fromJSONObject(ProDialerUpdater.getInstance(ctx).launchInstaller()));
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("started", false);
+            res.put("error", e.getMessage());
+            call.resolve(res);
+        }
+    }
+
+    @PluginMethod
+    public void openInstallPermissionSettings(PluginCall call) {
+        Context ctx = getContext();
+        boolean opened = ctx != null && ProDialerUpdater.getInstance(ctx).openInstallPermissionSettings();
+        JSObject res = new JSObject();
+        res.put("opened", opened);
         call.resolve(res);
     }
 }

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowDownCircle,
   Ban,
   BarChart3,
+  CheckCircle2,
   ChevronRight,
   Download,
   ExternalLink,
@@ -17,6 +19,7 @@ import {
   RotateCcw,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Star,
   Sun,
   Upload,
@@ -55,6 +58,7 @@ import {
   hasEnrolledBiometric,
   isBiometricAvailable,
 } from '../utils/security';
+import { formatBytes, type AppUpdateState } from '../hooks/useAppUpdate';
 
 interface SettingsViewProps {
   t: Translations;
@@ -90,6 +94,7 @@ interface SettingsViewProps {
   lastCheckedAt: string | null;
   onCheckForUpdates: () => void;
   onApplyUpdate: () => void;
+  appUpdate?: AppUpdateState;
   isNativeApp?: boolean;
   nativePermissions?: NativePermissionStatus | null;
   sipRuntimeStatus?: SipRuntimeStatus | null;
@@ -154,6 +159,7 @@ export function SettingsView({
   lastCheckedAt,
   onCheckForUpdates,
   onApplyUpdate,
+  appUpdate,
   isNativeApp,
   nativePermissions,
   sipRuntimeStatus,
@@ -1312,6 +1318,191 @@ export function SettingsView({
         </div>
       </section>
 
+      {/* App Updates Section */}
+      <section className="pd-glass rounded-3xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-[var(--pd-accent)]/12 text-[var(--pd-accent)] flex items-center justify-center shrink-0">
+              <ArrowDownCircle className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9] leading-tight">
+                {settings.language === 'bn' ? 'অ্যাপ আপডেট' : 'App Updates'}
+              </h2>
+              <p className="text-xs text-[#52647D] dark:text-[#94A3B8] mt-0.5">
+                {settings.language === 'bn'
+                  ? 'GitHub Releases থেকে স্বয়ংক্রিয় আপডেট ও SHA-256 যাচাই'
+                  : 'Automatic updates via GitHub Releases with SHA-256 check'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={checkingUpdates}
+              onClick={onCheckForUpdates}
+              className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl bg-[var(--pd-accent)] hover:bg-[var(--pd-accent-hover)] disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdates ? 'animate-spin' : ''}`} />
+              {checkingUpdates
+                ? settings.language === 'bn'
+                  ? 'চেক হচ্ছে...'
+                  : 'Checking...'
+                : settings.language === 'bn'
+                ? 'এখনই চেক করুন'
+                : 'Check Now'}
+            </button>
+
+            {updateAvailable && (
+              <button
+                type="button"
+                onClick={() => (appUpdate ? appUpdate.openDialog() : onApplyUpdate())}
+                className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {appUpdate?.downloadState === 'ready'
+                  ? settings.language === 'bn'
+                    ? 'ইনস্টল করুন'
+                    : 'Install Update'
+                  : settings.language === 'bn'
+                  ? 'আপডেট দেখুন'
+                  : 'Update Now'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Version Summary Grid */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="rounded-2xl bg-[#F4F7FB]/80 dark:bg-[#0B1526]/55 border border-[#D8E2EE] dark:border-[#1E2E4A] px-3.5 py-2.5">
+            <div className="text-[11px] text-[#52647D] dark:text-[#94A3B8]">
+              {settings.language === 'bn' ? 'বর্তমান ভার্সন' : 'Current Version'}
+            </div>
+            <div className="text-sm font-mono font-bold text-[#0B1526] dark:text-[#F1F5F9] mt-0.5">
+              v{appUpdate?.currentVersionName || '1.0.0'}
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#F4F7FB]/80 dark:bg-[#0B1526]/55 border border-[#D8E2EE] dark:border-[#1E2E4A] px-3.5 py-2.5">
+            <div className="text-[11px] text-[#52647D] dark:text-[#94A3B8]">
+              {settings.language === 'bn' ? 'সর্বশেষ ভার্সন' : 'Latest Version'}
+            </div>
+            <div
+              className={`text-sm font-mono font-bold mt-0.5 ${
+                updateAvailable
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-[#0B1526] dark:text-[#F1F5F9]'
+              }`}
+            >
+              {appUpdate?.latestVersionName
+                ? `v${appUpdate.latestVersionName}`
+                : appUpdate?.latestTag || '—'}
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#F4F7FB]/80 dark:bg-[#0B1526]/55 border border-[#D8E2EE] dark:border-[#1E2E4A] px-3.5 py-2.5">
+            <div className="text-[11px] text-[#52647D] dark:text-[#94A3B8]">
+              {settings.language === 'bn' ? 'সর্বশেষ চেক' : 'Last Checked'}
+            </div>
+            <div className="text-sm font-medium text-[#0B1526] dark:text-[#F1F5F9] mt-0.5 truncate">
+              {lastCheckedAt || (settings.language === 'bn' ? 'এখনো চেক হয়নি' : 'Not checked yet')}
+            </div>
+          </div>
+        </div>
+
+        {/* Status / Live Download Strip */}
+        {(updateStatusText ||
+          appUpdate?.downloadState === 'downloading' ||
+          appUpdate?.downloadState === 'paused' ||
+          appUpdate?.downloadState === 'ready') && (
+          <div className="rounded-2xl bg-[var(--pd-accent)]/8 dark:bg-[var(--pd-accent)]/15 border border-[var(--pd-accent)]/25 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#0B1526] dark:text-[#E2E8F0]">
+            <span className="inline-flex items-center gap-2 min-w-0">
+              {appUpdate?.downloadState === 'ready' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+              ) : (
+                <ShieldCheck className="w-4 h-4 text-[var(--pd-accent)] shrink-0" />
+              )}
+              <span className="truncate">
+                {appUpdate?.downloadState === 'downloading'
+                  ? `${settings.language === 'bn' ? 'ডাউনলোড হচ্ছে' : 'Downloading'} ${Math.round(
+                      appUpdate.percent
+                    )}% · ${formatBytes(appUpdate.speedBps)}/s`
+                  : appUpdate?.downloadState === 'paused'
+                  ? `${settings.language === 'bn' ? 'ডাউনলোড বিরতিতে' : 'Download paused'} (${Math.round(
+                      appUpdate.percent
+                    )}%)`
+                  : updateStatusText || (settings.language === 'bn' ? 'সর্বশেষ ভার্সনে আছেন' : 'Up to date')}
+              </span>
+            </span>
+            {appUpdate &&
+              (appUpdate.downloadState === 'downloading' ||
+                appUpdate.downloadState === 'paused' ||
+                appUpdate.downloadState === 'ready') && (
+                <button
+                  type="button"
+                  onClick={appUpdate.openDialog}
+                  className="text-[11px] font-bold text-[var(--pd-accent)] hover:underline whitespace-nowrap"
+                >
+                  {settings.language === 'bn' ? 'বিস্তারিত দেখুন' : 'View Progress'}
+                </button>
+              )}
+          </div>
+        )}
+
+        {/* Update Preferences Toggles */}
+        <div className="divide-y divide-[#D8E2EE] dark:divide-[#1E2E4A] border-t border-[#D8E2EE] dark:border-[#1E2E4A]">
+          <SettingToggle
+            label={
+              settings.language === 'bn'
+                ? 'স্বয়ংক্রিয় আপডেট চেক'
+                : 'Automatic Update Check'
+            }
+            description={
+              settings.language === 'bn'
+                ? 'অ্যাপ চালু হলে এবং প্রতি ৬ ঘণ্টায় ব্যাকগ্রাউন্ডে নতুন ভার্সন চেক করবে।'
+                : 'Check on launch and periodically in the background (battery-aware).'
+            }
+            checked={appUpdate?.autoCheck ?? true}
+            onChange={(value) => void appUpdate?.updatePreferences({ autoCheck: value })}
+          />
+
+          <SettingToggle
+            label={
+              settings.language === 'bn'
+                ? 'Wi-Fi-এ স্বয়ংক্রিয় ডাউনলোড'
+                : 'Auto Download on Wi-Fi'
+            }
+            description={
+              settings.language === 'bn'
+                ? 'নতুন আপডেট পেলে শুধু Wi-Fi সংযোগে APK ডাউনলোড করবে (ইনস্টল সবসময় আপনার অনুমতিতে)।'
+                : 'Download APK automatically only on Wi-Fi. Installation always asks first.'
+            }
+            checked={appUpdate?.autoDownloadWifi ?? false}
+            onChange={(value) =>
+              void appUpdate?.updatePreferences({ autoDownloadWifi: value })
+            }
+          />
+
+          <SettingToggle
+            label={
+              settings.language === 'bn'
+                ? 'মোবাইল ডেটায় ডাউনলোড অনুমতি'
+                : 'Download over Mobile Data'
+            }
+            description={
+              settings.language === 'bn'
+                ? 'বন্ধ থাকলে শুধু Wi-Fi ব্যবহার করে ম্যানুয়াল ডাউনলোড অনুমোদিত হবে।'
+                : 'When off, manual APK downloads require a Wi-Fi connection.'
+            }
+            checked={appUpdate?.allowMobileData ?? true}
+            onChange={(value) =>
+              void appUpdate?.updatePreferences({ allowMobileData: value })
+            }
+          />
+        </div>
+      </section>
+
       {/* About & Development */}
       <section className="pd-glass rounded-3xl p-5 sm:p-6 space-y-4">
         <div className="flex items-center justify-between gap-3">
@@ -1326,7 +1517,7 @@ export function SettingsView({
                 {t.settings.about}
               </h2>
               <p className="text-xs font-mono text-[#52647D] dark:text-[#94A3B8]">
-                com.prodialer · v1.0.0
+                com.prodialer · v{appUpdate?.currentVersionName || '1.0.0'}
               </p>
             </div>
           </div>
@@ -1362,45 +1553,6 @@ export function SettingsView({
               <span>https://prodialer.ai.studio</span>
               <ExternalLink className="w-3.5 h-3.5 shrink-0" />
             </a>
-          </div>
-        </div>
-
-        {/* Auto-Update & Manual Update Button */}
-        <div className="pt-3 border-t border-[#D8E2EE] dark:border-[#1E2E4A] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="text-sm font-medium text-[#0B1526] dark:text-[#F1F5F9]">
-              App Updates (Auto-update enabled)
-            </div>
-            <div className="text-xs text-[#52647D] dark:text-[#94A3B8] mt-0.5">
-              {updateStatusText
-                ? updateStatusText
-                : lastCheckedAt
-                ? `Last checked at ${lastCheckedAt}`
-                : 'Checks automatically in the background for new versions.'}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {updateAvailable ? (
-              <button
-                type="button"
-                onClick={onApplyUpdate}
-                className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors whitespace-nowrap"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Update Now
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={checkingUpdates}
-                onClick={onCheckForUpdates}
-                className="inline-flex items-center gap-1.5 px-4 h-10 rounded-xl bg-[var(--pd-accent)] hover:bg-[var(--pd-accent-hover)] disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdates ? 'animate-spin' : ''}`} />
-                {checkingUpdates ? 'Checking...' : 'Check for Updates'}
-              </button>
-            )}
           </div>
         </div>
 
