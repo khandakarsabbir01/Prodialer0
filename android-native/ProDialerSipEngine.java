@@ -22,6 +22,10 @@ import android.media.RingtoneManager;
 import android.media.ToneGenerator;
 import android.media.audiofx.AcousticEchoCanceler;
 import android.media.audiofx.NoiseSuppressor;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -302,12 +306,90 @@ public class ProDialerSipEngine {
     private volatile Ringtone incomingRingtone = null;
     private volatile ToneGenerator ringbackTone = null;
     private PowerManager.WakeLock incomingWakeLock = null;
+    private PowerManager.WakeLock maintWakeLock = null;
+    private ConnectivityManager.NetworkCallback networkCallback = null;
+    private volatile boolean networkResetPending = false;
 
     private ProDialerSipEngine(Context context) {
         this.appContext = context.getApplicationContext();
         ensureCallChannel();
-        scheduler.scheduleAtFixedRate(this::tickMaintenance, 20, 20, TimeUnit.SECONDS);
+        registerNetworkCallback();
+        scheduler.scheduleAtFixedRate(this::tickMaintenance, 15, 15, TimeUnit.SECONDS);
         scheduler.scheduleAtFixedRate(this::tickCallTelemetry, 2, 2, TimeUnit.SECONDS);
+    }
+
+    private void registerNetworkCallback() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            NetworkRequest req = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build();
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    scheduleNetworkRecovery();
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    for (SipAccountSession s : sessions.values()) {
+                        s.markNetworkLost();
+                    }
+                }
+
+                @Override
+                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    // Trigger gently only if any session is unregistered
+                    boolean anyUnreg = false;
+                    for (SipAccountSession s : sessions.values()) {
+                        if (!s.registered) {
+                            anyUnreg = true;
+                            break;
+                        }
+                    }
+                    if (anyUnreg) {
+                        scheduleNetworkRecovery();
+                    }
+                }
+            };
+            cm.registerNetworkCallback(req, networkCallback);
+        } catch (Exception e) {
+            Log.w(TAG, "registerNetworkCallback failed: " + e.getMessage());
+        }
+    }
+
+    private void scheduleNetworkRecovery() {
+        if (networkResetPending) return;
+        networkResetPending = true;
+        scheduler.schedule(() -> {
+            networkResetPending = false;
+            try {
+                acquireMaintWakeLock(5000L);
+                for (SipAccountSession s : sessions.values()) {
+                    s.onNetworkChanged();
+                }
+            } catch (Exception ignored) {
+            }
+        }, 1200L, TimeUnit.MILLISECONDS);
+    }
+
+    public void onKeepAliveWake() {
+        acquireMaintWakeLock(5000L);
+        executor.execute(this::tickMaintenance);
+    }
+
+    private void acquireMaintWakeLock(long timeoutMs) {
+        try {
+            PowerManager pm = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
+            if (pm == null) return;
+            if (maintWakeLock == null) {
+                maintWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "prodialer:sip_maint");
+                maintWakeLock.setReferenceCounted(false);
+            }
+            maintWakeLock.acquire(timeoutMs);
+        } catch (Exception ignored) {
+        }
     }
 
     private void tickCallTelemetry() {
@@ -331,6 +413,14 @@ public class ProDialerSipEngine {
 
     public void shutdown() {
         try {
+            if (networkCallback != null) {
+                try {
+                    ConnectivityManager cm = (ConnectivityManager) appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
+                    if (cm != null) cm.unregisterNetworkCallback(networkCallback);
+                } catch (Exception ignored) {
+                }
+                networkCallback = null;
+            }
             stopIncomingRingtone();
             stopOutgoingRingback();
             releaseIncomingWakeLock();
@@ -401,12 +491,24 @@ public class ProDialerSipEngine {
     private void tickMaintenance() {
         long now = System.currentTimeMillis();
         ActiveSipCall currentCall = activeCall;
+        // Watchdog: clear stale ringing/connecting calls if a UDP CANCEL was lost so future calls never get 486 Busy
+        if (currentCall != null) {
+            long ageMs = now - currentCall.ringStartedAt;
+            if (("ringing".equals(currentCall.phase) && ageMs > 75000L)
+                || ("connecting".equals(currentCall.phase) && ageMs > 90000L)) {
+                Log.w(TAG, "Cleaning up stale SIP call " + currentCall.callId + " (phase=" + currentCall.phase + ", ageMs=" + ageMs + ")");
+                cleanupCall(currentCall, "Call timed out");
+                currentCall = activeCall;
+            }
+        }
         for (SipAccountSession s : sessions.values()) {
             try {
+                s.ensureReadLoopRunning();
                 s.sendKeepalive();
                 // Avoid churning REGISTER mid-call unless registration is actually missing
                 boolean callOnSession = (currentCall != null && currentCall.session == s);
-                long refreshMs = Math.max(45000L, Math.min(240000L, s.regExpiresSec * 750L));
+                // Cap refresh at 50s so carrier CGNAT UDP pinholes stay continuously open
+                long refreshMs = Math.max(30000L, Math.min(50000L, s.regExpiresSec * 700L));
                 if (!s.registered || (!callOnSession && (now - s.lastRegisterAt) > refreshMs)) {
                     s.triggerRegister();
                 }
@@ -1324,7 +1426,7 @@ public class ProDialerSipEngine {
                 incomingWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "prodialer:sip_incoming");
                 incomingWakeLock.setReferenceCounted(false);
             }
-            incomingWakeLock.acquire(15000L);
+            incomingWakeLock.acquire(60000L);
         } catch (Exception ignored) {
         }
     }
@@ -1813,11 +1915,13 @@ public class ProDialerSipEngine {
     private class SipAccountSession {
         volatile SipAccountConfig config;
         private volatile boolean running = false;
+        private volatile boolean readLoopRunning = false;
         private volatile boolean registered = false;
         private volatile boolean registerInFlight = false;
-        private volatile int regExpiresSec = 120;
+        private volatile int regExpiresSec = 60;
         private volatile long lastRegisterAt = 0L;
         private volatile long registerStartMs = 0L;
+        private volatile int lastRegisterCSeq = 0;
         private volatile InetAddress serverAddr = null;
         private volatile String localIp = "127.0.0.1";
         private volatile int localPort = 5060;
@@ -1832,8 +1936,9 @@ public class ProDialerSipEngine {
         private final String regCallId = UUID.randomUUID().toString();
         private final String regFromTag = randomHex(8);
         private volatile boolean regAuthRetried = false;
-        private volatile boolean sentWithPublicContact = false;
-        private volatile boolean natContactRefreshed = false;
+        private volatile String lastSentContactIp = "";
+        private volatile int lastSentContactPort = 0;
+        private volatile long lastNatRefreshAt = 0L;
         private final Object sendLock = new Object();
 
         SipAccountSession(SipAccountConfig config) {
@@ -1853,27 +1958,91 @@ public class ProDialerSipEngine {
         }
 
         void start() {
-            if (running) return;
+            if (running) {
+                ensureReadLoopRunning();
+                return;
+            }
             running = true;
+            ensureReadLoopRunning();
+        }
+
+        synchronized void ensureReadLoopRunning() {
+            if (!running || readLoopRunning) return;
+            readLoopRunning = true;
             executor.execute(() -> {
                 try {
-                    ensureReady();
-                    triggerRegister();
-                    if ("TCP".equals(config.transport)) {
-                        readTcpLoop();
-                    } else {
-                        readUdpLoop();
+                    while (running) {
+                        try {
+                            ensureReady();
+                            if (!registered) {
+                                triggerRegister();
+                            }
+                            if ("TCP".equals(config.transport)) {
+                                readTcpLoop();
+                            } else {
+                                readUdpLoop();
+                            }
+                        } catch (Exception e) {
+                            if (!running) break;
+                            registered = false;
+                            resetSockets();
+                            emitRegEvent(new RegistrationEvent(
+                                config.id,
+                                "failed",
+                                0,
+                                0,
+                                e.getMessage() != null ? e.getMessage() : "Connection error"
+                            ));
+                            try {
+                                Thread.sleep(3000L);
+                            } catch (InterruptedException ignored) {
+                                break;
+                            }
+                        }
                     }
-                } catch (Exception e) {
-                    emitRegEvent(new RegistrationEvent(
-                        config.id,
-                        "failed",
-                        0,
-                        0,
-                        e.getMessage() != null ? e.getMessage() : "Connection error"
-                    ));
+                } finally {
+                    readLoopRunning = false;
                 }
             });
+        }
+
+        void markNetworkLost() {
+            if (!running) return;
+            registered = false;
+            publicIp = null;
+            publicPort = 0;
+        }
+
+        void onNetworkChanged() {
+            if (!running) return;
+            ActiveSipCall cur = activeCall;
+            if (cur != null && cur.session == this && "active".equals(cur.phase)) {
+                return; // Avoid dropping an active call during brief capability updates
+            }
+            Log.d(TAG, "Network changed for SIP " + config.shortLabel + " — resetting socket & re-registering");
+            registered = false;
+            serverAddr = null;
+            publicIp = null;
+            publicPort = 0;
+            lastSentContactIp = "";
+            lastSentContactPort = 0;
+            resetSockets();
+            ensureReadLoopRunning();
+            triggerRegister();
+        }
+
+        private synchronized void resetSockets() {
+            try {
+                if (udpSocket != null) udpSocket.close();
+            } catch (Exception ignored) {
+            }
+            try {
+                if (tcpSocket != null) tcpSocket.close();
+            } catch (Exception ignored) {
+            }
+            udpSocket = null;
+            tcpSocket = null;
+            tcpOut = null;
         }
 
         synchronized void ensureReady() throws IOException {
@@ -1928,7 +2097,11 @@ public class ProDialerSipEngine {
             try {
                 byte[] crlf = "\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
                 sendRaw(crlf);
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                Log.w(TAG, "Keepalive failed for " + config.shortLabel + ": " + e.getMessage());
+                registered = false;
+                resetSockets();
+                ensureReadLoopRunning();
             }
         }
 
@@ -1972,13 +2145,16 @@ public class ProDialerSipEngine {
 
         private void sendRegister(String authHeader, boolean proxyAuth) throws IOException {
             int seq = ++cseq;
+            lastRegisterCSeq = seq;
             String branch = "z9hG4bK" + randomHex(8);
             String transport = "TCP".equals(config.transport) ? "TCP" : "UDP";
             String reqUri = "sip:" + config.domain;
             String aor = "sip:" + config.username + "@" + config.domain;
             String contactIp = getLocalIp();
-            sentWithPublicContact = (publicIp != null && !publicIp.isEmpty());
-            String contact = "<sip:" + config.username + "@" + contactIp + ":" + getContactPort()
+            int contactPort = getContactPort();
+            lastSentContactIp = contactIp;
+            lastSentContactPort = contactPort;
+            String contact = "<sip:" + config.username + "@" + contactIp + ":" + contactPort
                 + ";transport=" + transport.toLowerCase(Locale.US) + ">";
 
             StringBuilder sb = new StringBuilder();
@@ -2277,16 +2453,48 @@ public class ProDialerSipEngine {
 
         private void readUdpLoop() {
             byte[] buf = new byte[16384];
+            int consecutiveErrors = 0;
             while (running) {
                 try {
+                    DatagramSocket sock = udpSocket;
+                    if (sock == null || sock.isClosed()) {
+                        ensureReady();
+                        sock = udpSocket;
+                        consecutiveErrors = 0;
+                    }
+                    if (sock == null || sock.isClosed()) {
+                        Thread.sleep(1000L);
+                        continue;
+                    }
                     DatagramPacket pkt = new DatagramPacket(buf, buf.length);
-                    udpSocket.receive(pkt);
+                    sock.receive(pkt);
+                    consecutiveErrors = 0;
                     String msg = new String(pkt.getData(), pkt.getOffset(), pkt.getLength(), StandardCharsets.UTF_8);
                     if (msg.trim().isEmpty()) continue;
                     handleSipMessage(msg);
                 } catch (SocketTimeoutException ignored) {
+                    consecutiveErrors = 0;
                 } catch (Exception e) {
                     if (!running) break;
+                    consecutiveErrors++;
+                    Log.w(TAG, "UDP read error (#" + consecutiveErrors + "): " + e.getMessage());
+                    if (consecutiveErrors >= 2 || udpSocket == null || udpSocket.isClosed()) {
+                        registered = false;
+                        resetSockets();
+                        try {
+                            Thread.sleep(1500L);
+                        } catch (InterruptedException ignored) {
+                            break;
+                        }
+                        if (running) {
+                            try {
+                                ensureReady();
+                                triggerRegister();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        consecutiveErrors = 0;
+                    }
                 }
             }
         }
@@ -2422,6 +2630,9 @@ public class ProDialerSipEngine {
             String method = cseqParts.length >= 2 ? cseqParts[1].toUpperCase(Locale.US) : "";
 
             if ("REGISTER".equals(method)) {
+                if (respCSeq > 0 && lastRegisterCSeq > 0 && respCSeq < lastRegisterCSeq) {
+                    return; // Ignore delayed stale REGISTER responses
+                }
                 handleRegisterResponse(code, reason, headers);
                 return;
             }
@@ -2523,21 +2734,38 @@ public class ProDialerSipEngine {
                 registered = true;
                 lastRegisterAt = System.currentTimeMillis();
                 String expHdr = headers.get("expires");
+                int granted = -1;
                 if (expHdr != null) {
                     try {
-                        int granted = Integer.parseInt(expHdr.trim());
-                        if (granted >= 60 && granted <= 3600) regExpiresSec = granted;
+                        granted = Integer.parseInt(expHdr.trim());
                     } catch (Exception ignored) {
                     }
                 }
+                if (granted < 0) {
+                    String contactHdr = headers.get("contact");
+                    if (contactHdr != null) {
+                        Matcher em = Pattern.compile("(?i);expires=([0-9]+)").matcher(contactHdr);
+                        if (em.find()) {
+                            try {
+                                granted = Integer.parseInt(em.group(1));
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                }
+                if (granted >= 30 && granted <= 3600) {
+                    regExpiresSec = granted;
+                }
                 emitRegEvent(new RegistrationEvent(config.id, "registered", latency, code, null));
-                // If we registered with a private IP and just learned our public NAT IP:port via Via received/rport,
-                // immediately re-REGISTER once so the server can route incoming INVITEs to us reliably!
-                if (!sentWithPublicContact && !natContactRefreshed
-                    && publicIp != null && !publicIp.isEmpty()
-                    && !publicIp.equals(localIp)) {
-                    natContactRefreshed = true;
-                    Log.d(TAG, "Re-registering with discovered public Contact " + publicIp + ":" + getContactPort());
+                // Whenever the server reports a different public NAT IP or rport than what we sent in Contact,
+                // immediately re-REGISTER (with a 15s cooldown) so incoming INVITEs route to the live mapping.
+                String curContactIp = getLocalIp();
+                int curContactPort = getContactPort();
+                long now = System.currentTimeMillis();
+                if ((!curContactIp.equals(lastSentContactIp) || curContactPort != lastSentContactPort)
+                    && (now - lastNatRefreshAt) > 15000L) {
+                    lastNatRefreshAt = now;
+                    Log.d(TAG, "Re-registering with updated NAT Contact " + curContactIp + ":" + curContactPort);
                     executor.execute(this::triggerRegister);
                 }
             } else if (code == 423) {

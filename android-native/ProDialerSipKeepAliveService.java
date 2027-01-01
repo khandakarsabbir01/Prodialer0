@@ -1,5 +1,6 @@
 package com.prodialer;
 
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -13,6 +14,7 @@ import android.graphics.Color;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.SystemClock;
 import android.util.Log;
 import androidx.core.app.NotificationCompat;
 
@@ -34,6 +36,8 @@ public class ProDialerSipKeepAliveService extends Service {
     private static final String KEY_ACCOUNTS_JSON = "accounts_json";
     private static final String CHANNEL_ID = "prodialer_sip_keepalive_v1";
     private static final int NOTIFICATION_ID = 2010;
+    private static final int ALARM_REQUEST_CODE = 5011;
+    private static final long KEEPALIVE_INTERVAL_MS = 45000L;
 
     private WifiManager.WifiLock wifiLock = null;
 
@@ -103,10 +107,56 @@ public class ProDialerSipKeepAliveService extends Service {
                     app.startService(intent);
                 }
             } else {
+                cancelKeepAliveAlarm(app);
                 app.stopService(intent);
             }
         } catch (Exception e) {
             Log.w(TAG, "syncServiceState failed: " + e.getMessage());
+        }
+    }
+
+    public static void scheduleKeepAliveAlarm(Context ctx, long delayMs) {
+        if (ctx == null) return;
+        try {
+            Context app = ctx.getApplicationContext();
+            AlarmManager am = (AlarmManager) app.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) return;
+            Intent intent = new Intent(app, ProDialerBootReceiver.class);
+            intent.setAction(ProDialerBootReceiver.ACTION_SIP_KEEPALIVE);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent pi = PendingIntent.getBroadcast(app, ALARM_REQUEST_CODE, intent, flags);
+            long triggerAt = SystemClock.elapsedRealtime() + Math.max(2000L, delayMs);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+            } else {
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "scheduleKeepAliveAlarm failed: " + e.getMessage());
+        }
+    }
+
+    public static void cancelKeepAliveAlarm(Context ctx) {
+        if (ctx == null) return;
+        try {
+            Context app = ctx.getApplicationContext();
+            AlarmManager am = (AlarmManager) app.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) return;
+            Intent intent = new Intent(app, ProDialerBootReceiver.class);
+            intent.setAction(ProDialerBootReceiver.ACTION_SIP_KEEPALIVE);
+            int flags = PendingIntent.FLAG_NO_CREATE;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent pi = PendingIntent.getBroadcast(app, ALARM_REQUEST_CODE, intent, flags);
+            if (pi != null) {
+                am.cancel(pi);
+                pi.cancel();
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -121,6 +171,7 @@ public class ProDialerSipKeepAliveService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         List<ProDialerSipEngine.SipAccountConfig> configs = loadAccounts(this);
         if (configs.isEmpty()) {
+            cancelKeepAliveAlarm(this);
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -130,12 +181,24 @@ public class ProDialerSipKeepAliveService extends Service {
         } catch (Exception e) {
             Log.w(TAG, "configureAccounts in service failed: " + e.getMessage());
         }
+        scheduleKeepAliveAlarm(this, KEEPALIVE_INTERVAL_MS);
         return START_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        if (hasSavedAccounts(this)) {
+            scheduleKeepAliveAlarm(this, 2500L);
+        }
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override
     public void onDestroy() {
         releaseWifiLock();
+        if (!hasSavedAccounts(this)) {
+            cancelKeepAliveAlarm(this);
+        }
         super.onDestroy();
     }
 
