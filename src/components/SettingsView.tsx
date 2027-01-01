@@ -179,7 +179,7 @@ export function SettingsView({
       {/* Default Phone App / Android Native Permissions */}
       <section className="space-y-4">
         {isNativeApp ? (
-          <div className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-4">
+          <div className="pd-glass rounded-3xl p-5 sm:p-6 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
@@ -274,7 +274,7 @@ export function SettingsView({
       </section>
 
       {/* Appearance & Language */}
-      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-5">
+      <section className="pd-glass rounded-3xl p-5 sm:p-6 space-y-5">
         <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
           {t.settings.appearance}
         </h2>
@@ -385,7 +385,7 @@ export function SettingsView({
       </section>
 
       {/* Calling Defaults */}
-      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-3">
+      <section className="pd-glass rounded-3xl p-5 sm:p-6 space-y-3">
         <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
           {t.settings.calling}
         </h2>
@@ -552,7 +552,7 @@ export function SettingsView({
       </section>
 
       {/* Call Screen */}
-      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-2">
+      <section className="pd-glass rounded-3xl p-5 sm:p-6 space-y-2">
         <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9] mb-1">
           Call Screen
         </h2>
@@ -600,7 +600,7 @@ export function SettingsView({
       </section>
 
       {/* SIP Accounts & Engine */}
-      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-4">
+      <section className="pd-glass rounded-3xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
@@ -660,7 +660,7 @@ export function SettingsView({
               return (
                 <div
                   key={acc.id}
-                  className="rounded-2xl bg-[#F4F7FB] dark:bg-[#111D33] border border-[#D8E2EE] dark:border-[#1E2E4A] p-3.5 space-y-2.5"
+                  className="pd-glass-subtle rounded-2xl p-3.5 space-y-2.5"
                 >
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -847,7 +847,7 @@ export function SettingsView({
       </section>
 
       {/* Privacy & Security */}
-      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-2">
+      <section className="pd-glass rounded-3xl p-5 sm:p-6 space-y-2">
         <div className="flex items-center gap-2 mb-1">
           <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
@@ -935,7 +935,7 @@ export function SettingsView({
       </section>
 
       {/* Data & Tools */}
-      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-3">
+      <section className="pd-glass rounded-3xl p-5 sm:p-6 space-y-3">
         <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
           Data & Tools
         </h2>
@@ -1038,7 +1038,7 @@ export function SettingsView({
       </section>
 
       {/* About & Development */}
-      <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-4">
+      <section className="pd-glass rounded-3xl p-5 sm:p-6 space-y-4">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <img

@@ -79,12 +79,12 @@ export function PermissionGateModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[#060B14]/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label="Background and battery setup"
     >
-      <div className="w-full max-w-[410px] rounded-[28px] bg-white dark:bg-[#0C1424] border border-[#E2E8F0] dark:border-[#1E2E4A] shadow-2xl p-5 sm:p-6 space-y-5 my-auto">
+      <div className="pd-glass-strong pd-animate-in w-full max-w-[410px] rounded-[30px] p-5 sm:p-6 space-y-5 my-auto">
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">

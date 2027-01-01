@@ -1590,17 +1590,9 @@ export default function App() {
   ];
 
   return (
-    <div
-      className={`min-h-screen flex flex-col lg:flex-row bg-[#F4F7FB] text-[#0B1526] dark:text-[#F1F5F9] ${
-        settings.pureBlackOled ? 'dark:bg-black' : 'dark:bg-[#060B14]'
-      }`}
-    >
-      {/* Desktop Left Sidebar */}
-      <aside
-        className={`hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-screen bg-white border-r border-[#D8E2EE] dark:border-[#1E2E4A] p-5 justify-between ${
-          settings.pureBlackOled ? 'dark:bg-[#05070B]' : 'dark:bg-[#0C1424]'
-        }`}
-      >
+    <div className="min-h-screen flex flex-col lg:flex-row text-[#0B1220] dark:text-white">
+      {/* Desktop Frosted Glass Left Sidebar */}
+      <aside className="pd-glass-nav hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-screen border-r p-5 justify-between">
         <div className="space-y-6">
           <button
             type="button"
@@ -1696,12 +1688,8 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Mobile Compact Top Header (<= 52px) */}
-      <header
-        className={`lg:hidden sticky top-0 z-30 h-[52px] px-4 bg-white/90 backdrop-blur-lg border-b border-[#D8E2EE] dark:border-[#1E2E4A] flex items-center justify-between gap-4 ${
-          settings.pureBlackOled ? 'dark:bg-black/95' : 'dark:bg-[#0C1424]/90'
-        }`}
-      >
+      {/* Mobile Compact Glass Top Header (<= 52px) */}
+      <header className="pd-glass-nav lg:hidden sticky top-0 z-30 h-[52px] px-4 border-b flex items-center justify-between gap-4">
         <button
           type="button"
           onClick={() => setActiveView('dialer')}
@@ -1995,12 +1983,10 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Fixed 4-Tab Bottom Navigation Bar: Call History | Contacts | Keypad | Settings */}
+      {/* Mobile Fixed Frosted Glass 4-Tab Bottom Navigation Bar: Call History | Contacts | Keypad | Settings */}
       <nav
         aria-label="Mobile navigation"
-        className={`lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[72px] border-t border-[#D8E2EE] dark:border-[#1E2E4A] grid grid-cols-4 items-stretch pointer-events-auto ${
-          settings.pureBlackOled ? 'bg-white dark:bg-black' : 'bg-white dark:bg-[#0C1424]'
-        }`}
+        className="pd-glass-nav lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[72px] border-t grid grid-cols-4 items-stretch pointer-events-auto"
       >
         {mainNavItems.map((item) => {
           const active =
@@ -2146,12 +2132,12 @@ export default function App() {
       {/* Global SIM Picker Modal (for calls triggered outside Dialer when Ask every time is set) */}
       {pendingSimCall && (
         <div
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#060B14]/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Choose SIM to call"
         >
-          <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] p-5 space-y-3 shadow-2xl">
+          <div className="pd-glass-strong pd-animate-in w-full max-w-sm rounded-3xl p-5 space-y-3">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9]">
@@ -2219,12 +2205,12 @@ export default function App() {
       {/* Honest SIP VoIP Engine Unavailable Sheet (Android APK) */}
       {sipUnavailablePrompt && (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#060B14]/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label="SIP call unavailable"
         >
-          <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] p-5 space-y-4 shadow-2xl">
+          <div className="pd-glass-strong pd-animate-in w-full max-w-sm rounded-3xl p-5 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9]">
@@ -2290,13 +2276,13 @@ export default function App() {
       {appUpdate.updateAvailable && (
         <div
           role="status"
-          className="fixed bottom-20 lg:bottom-5 right-4 z-50 flex items-center gap-3 rounded-2xl bg-[#0F2744] text-white border border-[var(--pd-accent)] px-4 py-3 shadow-lg"
+          className="pd-glass-strong fixed bottom-20 lg:bottom-5 right-4 z-50 flex items-center gap-3 rounded-2xl text-[#0B1220] dark:text-white px-4 py-3"
         >
           <span className="text-xs font-medium">New update available</span>
           <button
             type="button"
             onClick={appUpdate.applyUpdate}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--pd-accent)] hover:bg-[var(--pd-accent-hover)] text-white text-xs font-semibold whitespace-nowrap"
+            className="pd-glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Update Now
@@ -2304,7 +2290,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Non-blocking Toast Messages */}
+      {/* Non-blocking Frosted Glass Toast Messages */}
       {toasts.length > 0 && (
         <div
           className="fixed bottom-20 lg:bottom-6 right-4 left-4 sm:left-auto z-50 flex flex-col gap-2 sm:max-w-sm pointer-events-none"
@@ -2313,14 +2299,14 @@ export default function App() {
           {toasts.map((toast) => (
             <div
               key={toast.id}
-              className={`px-4 py-3 rounded-xl text-xs font-medium border shadow-lg pointer-events-auto ${
+              className={`pd-animate-in px-4 py-3 rounded-2xl text-xs font-medium border backdrop-blur-md shadow-lg pointer-events-auto ${
                 toast.kind === 'error'
-                  ? 'bg-rose-950 text-rose-100 border-rose-800'
+                  ? 'bg-rose-950/88 text-rose-100 border-rose-500/50'
                   : toast.kind === 'warning'
-                  ? 'bg-amber-950 text-amber-100 border-amber-800'
+                  ? 'bg-amber-950/88 text-amber-100 border-amber-500/50'
                   : toast.kind === 'success'
-                  ? 'bg-[#0F2744] text-white border-[#2563EB]'
-                  : 'bg-[#0C1424] text-[#F1F5F9] border-[#1E2E4A]'
+                  ? 'bg-[#14233D]/90 text-white border-[#3B82F6]/60'
+                  : 'bg-[#0B1220]/88 text-white border-white/18'
               }`}
             >
               {toast.text}

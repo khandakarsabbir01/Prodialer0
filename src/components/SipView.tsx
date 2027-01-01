@@ -127,7 +127,7 @@ export function SipView({
         <button
           type="button"
           onClick={openAdd}
-          className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition-colors whitespace-nowrap self-start sm:self-auto"
+          className="pd-glass-btn-primary inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-xl text-white text-xs font-semibold transition-transform duration-150 active:scale-[0.97] whitespace-nowrap self-start sm:self-auto cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           {t.sip.addAccount}
@@ -135,14 +135,14 @@ export function SipView({
       </div>
 
       {/* Sub-navigation Tabs */}
-      <div className="flex items-center gap-1 p-1 bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-xl max-w-md">
+      <div className="pd-glass flex items-center gap-1 p-1 rounded-2xl max-w-md">
         <button
           type="button"
           onClick={() => setActiveSubTab('accounts')}
-          className={`flex-1 py-2 px-3 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+          className={`flex-1 py-2 px-3 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap cursor-pointer ${
             activeSubTab === 'accounts'
-              ? 'bg-[#2563EB] text-white'
-              : 'text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white'
+              ? 'pd-glass-btn-primary text-white'
+              : 'text-slate-600 dark:text-[#AAB7CC] hover:text-[#0B1220] dark:hover:text-white'
           }`}
         >
           {t.sip.accountsTab}
@@ -150,10 +150,10 @@ export function SipView({
         <button
           type="button"
           onClick={() => setActiveSubTab('routing')}
-          className={`flex-1 py-2 px-3 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+          className={`flex-1 py-2 px-3 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap cursor-pointer ${
             activeSubTab === 'routing'
-              ? 'bg-[#2563EB] text-white'
-              : 'text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white'
+              ? 'pd-glass-btn-primary text-white'
+              : 'text-slate-600 dark:text-[#AAB7CC] hover:text-[#0B1220] dark:hover:text-white'
           }`}
         >
           {t.sip.routingTab}
@@ -167,7 +167,7 @@ export function SipView({
             return (
               <article
                 key={acc.id}
-                className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 flex flex-col justify-between gap-4"
+                className="pd-glass rounded-3xl p-5 flex flex-col justify-between gap-4"
               >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-3">
@@ -308,7 +308,7 @@ export function SipView({
       ) : (
         /* Routing & Failover Tab */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <section className="lg:col-span-7 bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 space-y-5">
+          <section className="pd-glass lg:col-span-7 rounded-3xl p-5 sm:p-6 space-y-5">
             <div>
               <h2 className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9]">
                 Failover Chain & Call Forwarding
@@ -421,7 +421,7 @@ export function SipView({
             )}
           </section>
 
-          <section className="lg:col-span-5 bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 flex flex-col justify-between gap-6">
+          <section className="pd-glass lg:col-span-5 rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-6">
             <div className="space-y-4">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-[#2563EB] dark:text-[#60A5FA]" />
@@ -437,7 +437,7 @@ export function SipView({
                   { tier: 'Backup', acc: backupAcc },
                 ].map((node, idx) => (
                   <div key={node.tier}>
-                    <div className="p-3.5 rounded-xl bg-[#F4F7FB] dark:bg-[#111D33] border border-[#D8E2EE] dark:border-[#1E2E4A] flex items-center justify-between gap-2">
+                    <div className="pd-glass-subtle p-3.5 rounded-2xl flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="text-[11px] text-[#52647D] dark:text-[#94A3B8]">
                           {node.tier}
@@ -461,7 +461,7 @@ export function SipView({
             <button
               type="button"
               onClick={onTestFailover}
-              className="w-full h-12 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors"
+              className="pd-glass-btn-primary w-full h-12 rounded-2xl text-white text-sm font-semibold transition-transform duration-150 active:scale-[0.98] cursor-pointer"
             >
               {t.sip.testFailover}
             </button>

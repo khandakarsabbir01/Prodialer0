@@ -168,11 +168,11 @@ export function SettingsToolsModals({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-[#060B14]/55 backdrop-blur-sm flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
     >
-      <div className="w-full max-w-xl bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6 max-h-[88vh] overflow-y-auto space-y-5">
+      <div className="pd-glass-strong pd-animate-in w-full max-w-xl rounded-3xl p-5 sm:p-6 max-h-[88vh] overflow-y-auto space-y-5">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             {activeModal === 'stats' && <BarChart3 className="w-5 h-5 text-[var(--pd-accent)]" />}

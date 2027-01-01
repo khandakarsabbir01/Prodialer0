@@ -492,7 +492,7 @@ export function DialerView({
             }}
             placeholder="Enter Number"
             aria-label="Phone number"
-            className="w-full bg-transparent text-center text-[30px] sm:text-[34px] font-bold tracking-tight text-[#0B1526] dark:text-[#F1F5F9] placeholder:text-[#7C8CA4] dark:placeholder:text-[#475569] focus:outline-none focus:ring-0 tabular-nums"
+            className="w-full bg-transparent text-center text-[31px] sm:text-[35px] font-bold tracking-tight text-[#0B1220] dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#AAB7CC]/50 focus:outline-none focus:ring-0 tabular-nums"
           />
 
           {/* Live Operator & Exact Saved Contact Floating Banner */}
@@ -525,16 +525,16 @@ export function DialerView({
                   key={contact.id}
                   type="button"
                   onClick={() => applyDialNumber(contact.phone)}
-                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-white dark:bg-[#112240] border border-[var(--pd-accent)]/40 shadow-sm max-w-[240px] hover:border-[var(--pd-accent)] transition-colors touch-manipulation"
+                  className="pd-glass inline-flex items-center gap-2 px-3 py-1.5 rounded-2xl max-w-[240px] hover:border-[var(--pd-accent)] transition-colors touch-manipulation"
                 >
                   <span className="w-6 h-6 rounded-full bg-[var(--pd-accent)] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
                     {getInitials(contact.name)}
                   </span>
                   <span className="text-left min-w-0">
-                    <span className="block text-xs font-bold text-[#0B1526] dark:text-[#F1F5F9] truncate max-w-[165px]">
+                    <span className="block text-xs font-bold text-[#0B1220] dark:text-white truncate max-w-[165px]">
                       {contact.name}
                     </span>
-                    <span className="block text-[10px] font-mono text-[#52647D] dark:text-[#94A3B8] truncate">
+                    <span className="block text-[10px] font-mono text-slate-600 dark:text-[#AAB7CC] truncate">
                       {contact.phone}
                     </span>
                   </span>
@@ -574,7 +574,7 @@ export function DialerView({
               <button
                 type="button"
                 onClick={() => void handlePaste()}
-                className="inline-flex items-center gap-1.5 px-3.5 h-8 rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[11px] font-semibold text-[#0B1526] dark:text-[#E2E8F0] hover:border-[var(--pd-accent)] transition-colors shadow-xs max-w-[180px] touch-manipulation"
+                className="pd-glass inline-flex items-center gap-1.5 px-3.5 h-8 rounded-full text-[11px] font-semibold text-[#0B1220] dark:text-white hover:border-[var(--pd-accent)] transition-colors max-w-[180px] touch-manipulation"
               >
                 <ClipboardPaste className="w-3.5 h-3.5 text-[var(--pd-accent)] shrink-0" />
                 <span className="truncate">
@@ -587,7 +587,7 @@ export function DialerView({
                 <button
                   type="button"
                   onClick={() => setShowSimDropdown((v) => !v)}
-                  className="inline-flex items-center gap-1 px-3 h-8 rounded-full bg-[#E8F1FF] dark:bg-[#112240] border border-[#C7DCFF] dark:border-[#1E3A6E] text-[11px] font-semibold text-[#1D4ED8] dark:text-[#93C5FD] transition-colors touch-manipulation"
+                  className="inline-flex items-center gap-1 px-3 h-8 rounded-full bg-blue-500/12 dark:bg-blue-500/18 border border-blue-500/25 dark:border-blue-400/28 backdrop-blur-md text-[11px] font-semibold text-blue-700 dark:text-[#93C5FD] transition-colors touch-manipulation"
                 >
                   <Phone className="w-3 h-3 shrink-0" />
                   <span>{currentSimLabel}</span>
@@ -595,7 +595,7 @@ export function DialerView({
                 </button>
 
                 {showSimDropdown && (
-                  <div className="absolute left-1/2 -translate-x-1/2 bottom-9 z-30 w-60 rounded-2xl bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] shadow-xl p-1.5 space-y-1">
+                  <div className="pd-glass-strong pd-animate-in absolute left-1/2 -translate-x-1/2 bottom-9 z-30 w-60 rounded-2xl p-1.5 space-y-1">
                     <button
                       type="button"
                       onClick={() => {
@@ -605,7 +605,7 @@ export function DialerView({
                       className={`w-full px-3 py-2 rounded-xl text-left text-xs font-semibold transition-colors ${
                         defaultSimId === 'ask'
                           ? 'bg-[var(--pd-accent)] text-white'
-                          : 'text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]'
+                          : 'text-[#0B1220] dark:text-white hover:bg-slate-900/5 dark:hover:bg-white/10'
                       }`}
                     >
                       No default · Ask every time
@@ -622,7 +622,7 @@ export function DialerView({
                         className={`w-full px-3 py-2 rounded-xl text-left text-xs font-semibold transition-colors ${
                           defaultSimId === sim.id
                             ? 'bg-[var(--pd-accent)] text-white'
-                            : 'text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33]'
+                            : 'text-[#0B1220] dark:text-white hover:bg-slate-900/5 dark:hover:bg-white/10'
                         }`}
                       >
                         {sim.label} · {sim.carrier}
@@ -685,9 +685,9 @@ export function DialerView({
             </div>
           </div>
 
-          {/* Compact Soft Container with Circular 3×4 Keypad */}
+          {/* Compact Frosted Glass Container with Circular 3×4 Keypad */}
           <div
-            className="w-full max-w-[300px] sm:max-w-[320px] rounded-[28px] bg-[#EEF2F9] dark:bg-[#0C1424] border border-[#E2E8F0] dark:border-[#1E2E4A] p-3 sm:p-3.5 mb-3"
+            className="pd-glass w-full max-w-[304px] sm:max-w-[324px] rounded-[30px] p-3 sm:p-3.5 mb-3"
             role="group"
             aria-label="Dial keypad"
           >
@@ -722,13 +722,13 @@ export function DialerView({
                         ? `Hold for Speed Dial #${key.digit}`
                         : undefined
                     }
-                    className="w-[58px] h-[58px] sm:w-[64px] sm:h-[64px] rounded-full bg-white dark:bg-[#142038] hover:bg-[#F8FAFC] dark:hover:bg-[#1A2A48] active:scale-[0.94] transition-all shadow-xs flex flex-col items-center justify-center select-none touch-manipulation"
+                    className="pd-glass-key w-[60px] h-[60px] sm:w-[66px] sm:h-[66px] rounded-full flex flex-col items-center justify-center select-none touch-manipulation cursor-pointer"
                   >
-                    <span className="text-[23px] sm:text-[25px] font-bold leading-none text-[#0F172A] dark:text-[#F8FAFC]">
+                    <span className="text-[23px] sm:text-[25px] font-bold leading-none text-[#0B1220] dark:text-white">
                       {key.digit}
                     </span>
                     {key.sub && (
-                      <span className="text-[9px] font-semibold tracking-[0.12em] text-[#64748B] dark:text-[#94A3B8] mt-0.5">
+                      <span className="text-[9px] font-semibold tracking-[0.12em] text-slate-500 dark:text-[#AAB7CC] mt-0.5">
                         {key.sub}
                       </span>
                     )}
@@ -738,7 +738,7 @@ export function DialerView({
             </div>
           </div>
 
-          {/* Bottom Action Row: Clear | Green Call | Blue SIP Call | Backspace */}
+          {/* Bottom Action Row: Clear | Green Glass Call | Blue Glass SIP Call | Backspace */}
           <div className="w-full flex items-center justify-between gap-2 sm:gap-2.5 px-1 relative z-10">
             <button
               type="button"
@@ -748,7 +748,7 @@ export function DialerView({
               onClick={handleClearClick}
               onContextMenu={(e) => e.preventDefault()}
               aria-label="Clear number"
-              className="w-12 h-12 rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[#52647D] dark:text-[#94A3B8] hover:text-rose-600 active:scale-95 active:bg-rose-50 dark:active:bg-rose-950/30 disabled:opacity-40 flex items-center justify-center shrink-0 transition-all cursor-pointer select-none touch-manipulation"
+              className="pd-glass w-12 h-12 rounded-full text-slate-600 dark:text-[#AAB7CC] hover:text-rose-500 active:scale-95 disabled:opacity-40 flex items-center justify-center shrink-0 transition-transform duration-150 cursor-pointer select-none touch-manipulation"
             >
               <Trash2 className="w-4 h-4 pointer-events-none" />
             </button>
@@ -756,7 +756,7 @@ export function DialerView({
             <button
               type="button"
               onClick={triggerSimCall}
-              className="flex-1 h-[54px] px-3 rounded-full bg-[#16A34A] hover:bg-[#15803D] active:scale-[0.98] text-white flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer select-none touch-manipulation"
+              className="pd-glass-btn-success flex-1 h-[54px] px-3 rounded-full text-white flex items-center justify-center gap-2 active:scale-[0.97] transition-transform duration-150 cursor-pointer select-none touch-manipulation"
             >
               <Phone className="w-5 h-5 shrink-0 pointer-events-none" />
               <div className="text-left leading-tight">
@@ -770,7 +770,7 @@ export function DialerView({
             <button
               type="button"
               onClick={triggerSipCall}
-              className="flex-1 h-[54px] px-3 rounded-full bg-[var(--pd-accent)] hover:bg-[var(--pd-accent-hover)] active:scale-[0.98] text-white flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer select-none touch-manipulation"
+              className="pd-glass-btn-primary flex-1 h-[54px] px-3 rounded-full text-white flex items-center justify-center gap-2 active:scale-[0.97] transition-transform duration-150 cursor-pointer select-none touch-manipulation"
             >
               <Wifi className="w-5 h-5 shrink-0 pointer-events-none" />
               <span className="text-sm font-bold whitespace-nowrap">SIP Call</span>
@@ -786,7 +786,7 @@ export function DialerView({
               onClick={handleBackspaceClick}
               onContextMenu={(e) => e.preventDefault()}
               aria-label="Delete digit (hold to clear)"
-              className="w-12 h-12 rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white active:scale-95 active:bg-[#E2E8F0] dark:active:bg-[#1A2A48] disabled:opacity-40 flex items-center justify-center shrink-0 transition-all cursor-pointer select-none touch-manipulation"
+              className="pd-glass w-12 h-12 rounded-full text-slate-600 dark:text-[#AAB7CC] hover:text-[#0B1220] dark:hover:text-white active:scale-95 disabled:opacity-40 flex items-center justify-center shrink-0 transition-transform duration-150 cursor-pointer select-none touch-manipulation"
             >
               <Delete className="w-5 h-5 pointer-events-none" />
             </button>
@@ -796,26 +796,26 @@ export function DialerView({
 
       {/* Desktop Right Column: Contact Matches & Recent Calls */}
       <div className="hidden lg:block lg:col-span-7 space-y-6">
-        <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] shadow-xs rounded-3xl p-6">
+        <section className="pd-glass rounded-3xl p-6">
           <div className="flex items-center justify-between gap-3 mb-4">
-            <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9]">
+            <h2 className="text-base font-semibold text-[#0B1220] dark:text-white">
               {dialNumber || searchQuery ? t.dialer.matchingContacts : t.dialer.speedDial}
             </h2>
             <div className="flex items-center gap-2">
               <div className="relative w-56">
-                <Search className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-4 h-4 text-slate-400 dark:text-[#AAB7CC] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={`${t.common.search}...`}
-                  className="w-full h-9 pl-9 pr-3 text-sm rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[#0B1526] dark:text-[#F1F5F9]"
+                  className="pd-glass-input w-full h-9 pl-9 pr-3 text-sm rounded-xl text-[#0B1220] dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#AAB7CC]/70"
                 />
               </div>
               <button
                 type="button"
                 onClick={onSimulateIncoming}
-                className="inline-flex items-center gap-1.5 px-3 h-9 text-xs font-medium rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#EBF1F8] dark:hover:bg-[#111D33] whitespace-nowrap"
+                className="pd-glass inline-flex items-center gap-1.5 px-3 h-9 text-xs font-medium rounded-xl text-[#0B1220] dark:text-white hover:border-[var(--pd-accent)] whitespace-nowrap"
               >
                 <PhoneIncoming className="w-3.5 h-3.5 text-[var(--pd-accent)]" />
                 Test Call
@@ -832,26 +832,26 @@ export function DialerView({
               {matchingContacts.map((contact) => (
                 <div
                   key={contact.id}
-                  className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#F4F7FB] dark:bg-[#111D33] border border-[#D8E2EE] dark:border-[#1E2E4A]"
+                  className="pd-glass-subtle flex items-center justify-between gap-3 p-3.5 rounded-2xl"
                 >
                   <button
                     type="button"
                     onClick={() => onDialNumberChange(contact.phone)}
                     className="flex items-center gap-3 min-w-0 flex-1 text-left"
                   >
-                    <div className="w-10 h-10 rounded-full bg-[#0F2744] text-white text-xs font-semibold flex items-center justify-center shrink-0">
+                    <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#3B82F6] to-[#14233D] text-white text-xs font-semibold flex items-center justify-center shrink-0">
                       {getInitials(contact.name)}
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <span className="text-sm font-semibold text-[#0B1526] dark:text-[#F1F5F9] truncate">
+                        <span className="text-sm font-semibold text-[#0B1220] dark:text-white truncate">
                           {contact.name}
                         </span>
                         {contact.favorite && (
                           <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />
                         )}
                       </div>
-                      <div className="text-xs font-mono tabular-nums text-[#52647D] dark:text-[#94A3B8] truncate">
+                      <div className="text-xs font-mono tabular-nums text-slate-600 dark:text-[#AAB7CC] truncate">
                         {contact.phone}
                       </div>
                     </div>
@@ -859,7 +859,7 @@ export function DialerView({
                   <button
                     type="button"
                     onClick={() => onPlaceCall(contact.phone, enabledSims[0]?.id ?? 'sim-1', contact)}
-                    className="w-9 h-9 rounded-full bg-[#16A34A] text-white flex items-center justify-center shrink-0"
+                    className="pd-glass-btn-success w-9 h-9 rounded-full text-white flex items-center justify-center shrink-0"
                     aria-label={`Call ${contact.name}`}
                   >
                     <Phone className="w-4 h-4" />
@@ -870,8 +870,8 @@ export function DialerView({
           )}
         </section>
 
-        <section className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] shadow-xs rounded-3xl p-6">
-          <h2 className="text-base font-semibold text-[#0B1526] dark:text-[#F1F5F9] mb-4">
+        <section className="pd-glass rounded-3xl p-6">
+          <h2 className="text-base font-semibold text-[#0B1220] dark:text-white mb-4">
             Recent Calls
           </h2>
           {recentCalls.length === 0 ? (
@@ -913,12 +913,12 @@ export function DialerView({
       {/* SIM Picker Sheet (when "Ask every time" is active) */}
       {showSimPicker && (
         <div
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#060B14]/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Choose SIM to call"
         >
-          <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] p-5 space-y-3 shadow-2xl">
+          <div className="pd-glass-strong pd-animate-in w-full max-w-sm rounded-3xl p-5 space-y-3">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9]">
@@ -988,12 +988,12 @@ export function DialerView({
       {/* SIP Account Picker Sheet */}
       {showSipPicker && (
         <div
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#060B14]/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Choose SIP account to call"
         >
-          <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] p-5 space-y-3 shadow-2xl">
+          <div className="pd-glass-strong pd-animate-in w-full max-w-sm rounded-3xl p-5 space-y-3">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9]">

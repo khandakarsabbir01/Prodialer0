@@ -236,7 +236,7 @@ export function ContactsView({
           <button
             type="button"
             onClick={onSyncContacts}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-medium rounded-xl border border-[#D8E2EE] dark:border-[#1E2E4A] text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#EBF1F8] dark:hover:bg-[#111D33] transition-colors whitespace-nowrap"
+            className="pd-glass inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-medium rounded-xl text-[#0B1220] dark:text-white hover:border-[var(--pd-accent)] transition-colors whitespace-nowrap cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             {t.contacts.syncDevice}
@@ -244,7 +244,7 @@ export function ContactsView({
           <button
             type="button"
             onClick={openAdd}
-            className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors whitespace-nowrap"
+            className="pd-glass-btn-primary inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-xl text-white transition-transform duration-150 active:scale-[0.97] whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             {t.contacts.addContact}
@@ -255,29 +255,29 @@ export function ContactsView({
       {/* Main Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* List Column */}
-        <section className="lg:col-span-5 bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-4 sm:p-5">
+        <section className="pd-glass lg:col-span-5 rounded-3xl p-4 sm:p-5">
           <div className="flex items-center gap-2 mb-3">
             <div className="relative flex-1">
-              <Search className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-400 dark:text-[#AAB7CC] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={`${t.common.search}...`}
-                className="w-full h-10 pl-9 pr-3 text-sm rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[#0B1526] dark:text-[#F1F5F9] placeholder:text-[#94A3B8]"
+                className="pd-glass-input w-full h-11 pl-9 pr-3 text-sm rounded-2xl text-[#0B1220] dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#AAB7CC]/70"
               />
             </div>
           </div>
 
           {/* Filter Tabs */}
-          <div className="flex items-center gap-1 p-1 bg-[#F4F7FB] dark:bg-[#060B14] rounded-xl mb-4">
+          <div className="pd-glass-subtle flex items-center gap-1 p-1 rounded-2xl mb-4">
             <button
               type="button"
               onClick={() => setFilter('all')}
-              className={`flex-1 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+              className={`flex-1 py-2 text-xs font-medium rounded-xl transition-colors whitespace-nowrap cursor-pointer ${
                 filter === 'all'
-                  ? 'bg-white dark:bg-[#111D33] text-[#0B1526] dark:text-white'
-                  : 'text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white'
+                  ? 'pd-glass-btn-primary text-white'
+                  : 'text-slate-600 dark:text-[#AAB7CC] hover:text-[#0B1220] dark:hover:text-white'
               }`}
             >
               {t.contacts.allContacts}
@@ -285,10 +285,10 @@ export function ContactsView({
             <button
               type="button"
               onClick={() => setFilter('favorites')}
-              className={`flex-1 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+              className={`flex-1 py-2 text-xs font-medium rounded-xl transition-colors whitespace-nowrap cursor-pointer ${
                 filter === 'favorites'
-                  ? 'bg-white dark:bg-[#111D33] text-[#0B1526] dark:text-white'
-                  : 'text-[#52647D] dark:text-[#94A3B8] hover:text-[#0B1526] dark:hover:text-white'
+                  ? 'pd-glass-btn-primary text-white'
+                  : 'text-slate-600 dark:text-[#AAB7CC] hover:text-[#0B1220] dark:hover:text-white'
               }`}
             >
               {t.common.favorites}
@@ -354,7 +354,7 @@ export function ContactsView({
         </section>
 
         {/* Detail Column */}
-        <section className="lg:col-span-7 bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-5 sm:p-6">
+        <section className="pd-glass lg:col-span-7 rounded-3xl p-5 sm:p-6">
           {selectedContact ? (
             <div className="space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
@@ -532,13 +532,13 @@ export function ContactsView({
       {/* Add / Edit Contact Modal */}
       {showForm && (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#060B14]/55 backdrop-blur-sm flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
         >
           <form
             onSubmit={handleSubmit}
-            className="w-full max-w-lg bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+            className="pd-glass-strong pd-animate-in w-full max-w-lg rounded-3xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold text-[#0B1526] dark:text-[#F1F5F9]">

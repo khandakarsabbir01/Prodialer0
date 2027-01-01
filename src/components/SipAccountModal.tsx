@@ -156,18 +156,18 @@ export function SipAccountModal({
   };
 
   const inputClass =
-    'w-full h-[54px] px-4 rounded-2xl bg-white dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[15px] text-[#0B1526] dark:text-[#F1F5F9] placeholder:text-[#64748B] dark:placeholder:text-[#64748B] focus:outline-none focus:border-[var(--pd-accent)] focus:ring-2 focus:ring-[var(--pd-accent)]/20 transition-colors';
+    'pd-glass-input w-full h-[54px] px-4 rounded-2xl text-[15px] text-[#0B1220] dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#AAB7CC]/70 focus:outline-none focus:border-[var(--pd-accent)] focus:ring-2 focus:ring-[var(--pd-accent)]/20 transition-colors';
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-[#060B14]/55 backdrop-blur-sm flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label={editing ? 'Edit SIP Account' : 'Add SIP Account'}
     >
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-[400px] bg-white dark:bg-[#0C1424] rounded-[28px] p-5 sm:p-6 shadow-2xl border border-[#E2E8F0] dark:border-[#1E2E4A] max-h-[90vh] overflow-y-auto space-y-3.5"
+        className="pd-glass-strong pd-animate-in w-full max-w-[400px] rounded-[28px] p-5 sm:p-6 max-h-[90vh] overflow-y-auto space-y-3.5"
       >
         <input
           type="text"
@@ -213,7 +213,7 @@ export function SipAccountModal({
           <div className="col-span-4 relative">
             <label
               htmlFor="sip-modal-port"
-              className="absolute -top-2 left-3 px-1 bg-white dark:bg-[#0C1424] text-[11px] font-medium text-[#52647D] dark:text-[#94A3B8]"
+              className="absolute -top-2 left-3 px-1.5 rounded bg-white/90 dark:bg-[#14233D] text-[11px] font-medium text-slate-600 dark:text-[#AAB7CC]"
             >
               Port
             </label>
@@ -373,13 +373,13 @@ export function SipAccountModal({
           <button
             type="button"
             onClick={onClose}
-            className="h-12 rounded-full border border-[#CBD5E1] dark:border-[#334155] text-[15px] font-semibold text-[#0B1526] dark:text-[#E2E8F0] hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] transition-colors"
+            className="pd-glass h-12 rounded-full text-[15px] font-semibold text-[#0B1220] dark:text-white transition-colors cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="submit"
-            className="h-12 rounded-full bg-[var(--pd-accent)] hover:bg-[var(--pd-accent-hover)] text-white text-[15px] font-semibold transition-colors"
+            className="pd-glass-btn-primary h-12 rounded-full text-white text-[15px] font-semibold transition-transform duration-150 active:scale-[0.97] cursor-pointer"
           >
             Save
           </button>

@@ -87,7 +87,7 @@ export function SmsView({
         <button
           type="button"
           onClick={() => setShowNew(true)}
-          className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition-colors whitespace-nowrap"
+          className="pd-glass-btn-primary inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-xl text-white text-xs font-semibold transition-transform duration-150 active:scale-[0.97] whitespace-nowrap cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           {t.sms.newMessage}
@@ -96,7 +96,7 @@ export function SmsView({
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         {/* Threads List */}
-        <section className="lg:col-span-4 bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-4">
+        <section className="pd-glass lg:col-span-4 rounded-3xl p-4">
           {threads.length === 0 ? (
             <p className="text-sm text-[#52647D] dark:text-[#94A3B8] py-12 text-center">
               {t.sms.noThreads}
@@ -146,7 +146,7 @@ export function SmsView({
         </section>
 
         {/* Active Conversation */}
-        <section className="lg:col-span-8 bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl flex flex-col min-h-[480px]">
+        <section className="pd-glass lg:col-span-8 rounded-3xl flex flex-col min-h-[480px]">
           {activeThread ? (
             <>
               <div className="px-5 py-4 border-b border-[#D8E2EE] dark:border-[#1E2E4A] flex items-center justify-between gap-3">
@@ -237,12 +237,12 @@ export function SmsView({
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
                     placeholder={t.sms.typeMessage}
-                    className="flex-1 h-11 px-4 rounded-xl bg-[#F4F7FB] dark:bg-[#060B14] border border-[#D8E2EE] dark:border-[#1E2E4A] text-sm text-[#0B1526] dark:text-[#F1F5F9] placeholder:text-[#94A3B8]"
+                    className="pd-glass-input flex-1 h-11 px-4 rounded-2xl text-sm text-[#0B1220] dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#AAB7CC]/70"
                   />
                   <button
                     type="submit"
                     disabled={!draft.trim()}
-                    className="h-11 px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-sm font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                    className="pd-glass-btn-primary h-11 px-5 rounded-2xl disabled:opacity-40 text-white text-sm font-semibold flex items-center gap-1.5 transition-transform duration-150 active:scale-[0.97] whitespace-nowrap cursor-pointer"
                   >
                     <Send className="w-4 h-4" />
                     {t.sms.send}
@@ -261,13 +261,13 @@ export function SmsView({
       {/* New Message Modal */}
       {showNew && (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#060B14]/55 backdrop-blur-sm flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
         >
           <form
             onSubmit={handleCreateThread}
-            className="w-full max-w-md bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-2xl p-6 space-y-4"
+            className="pd-glass-strong pd-animate-in w-full max-w-md rounded-3xl p-6 space-y-4"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold text-[#0B1526] dark:text-[#F1F5F9]">

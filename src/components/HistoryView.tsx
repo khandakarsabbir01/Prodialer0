@@ -232,7 +232,7 @@ export function HistoryView({
               type="button"
               onClick={onRefreshHistory}
               aria-label="Refresh call history"
-              className="w-10 h-10 rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[var(--pd-accent)] flex items-center justify-center hover:bg-[#F4F7FB] dark:hover:bg-[#111D33] transition-colors"
+              className="pd-glass w-10 h-10 rounded-full text-[var(--pd-accent)] flex items-center justify-center hover:border-[var(--pd-accent)] transition-colors cursor-pointer"
             >
               <RefreshCw className="w-4 h-4" />
             </button>
@@ -243,7 +243,7 @@ export function HistoryView({
                 <button
                   type="button"
                   onClick={() => setConfirmClear(false)}
-                  className="px-3 h-9 rounded-full border border-[#D8E2EE] dark:border-[#1E2E4A] text-xs font-semibold text-[#0B1526] dark:text-[#E2E8F0]"
+                  className="pd-glass px-3 h-9 rounded-full text-xs font-semibold text-[#0B1220] dark:text-white cursor-pointer"
                 >
                   {t.common.cancel}
                 </button>
@@ -253,7 +253,7 @@ export function HistoryView({
                     onClearHistory();
                     setConfirmClear(false);
                   }}
-                  className="px-3 h-9 rounded-full bg-rose-600 text-white text-xs font-semibold"
+                  className="pd-glass-btn-danger px-3 h-9 rounded-full text-white text-xs font-semibold cursor-pointer"
                 >
                   Clear
                 </button>
@@ -263,7 +263,7 @@ export function HistoryView({
                 type="button"
                 onClick={() => setConfirmClear(true)}
                 aria-label={t.history.clearAll}
-                className="w-10 h-10 rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-rose-600 dark:text-rose-400 flex items-center justify-center hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors"
+                className="pd-glass w-10 h-10 rounded-full text-rose-500 flex items-center justify-center hover:border-rose-400/50 transition-colors cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -271,19 +271,19 @@ export function HistoryView({
         </div>
       </div>
 
-      {/* Rounded Search Input */}
+      {/* Frosted Glass Search Input */}
       <div className="relative">
-        <Search className="w-4 h-4 text-[#94A3B8] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <Search className="w-4 h-4 text-slate-400 dark:text-[#AAB7CC] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search call history..."
-          className="w-full h-12 pl-11 pr-4 text-sm rounded-full bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] text-[#0B1526] dark:text-[#F1F5F9] placeholder:text-[#94A3B8] focus:outline-none focus:border-[var(--pd-accent)]"
+          className="pd-glass-input w-full h-12 pl-11 pr-4 text-sm rounded-full text-[#0B1220] dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#AAB7CC]/70 focus:outline-none focus:border-[var(--pd-accent)]"
         />
       </div>
 
-      {/* Horizontal Filter Pills */}
+      {/* Horizontal Filter Buttons */}
       <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar">
         {(['all', 'incoming', 'outgoing', 'missed', 'rejected'] as const).map((key) => {
           const label = key === 'all' ? t.common.all : typeLabel(key);
@@ -293,10 +293,10 @@ export function HistoryView({
               key={key}
               type="button"
               onClick={() => setTypeFilter(key)}
-              className={`px-4 h-9 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 border ${
+              className={`px-4 h-9 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 active
-                  ? 'bg-[var(--pd-accent)] border-[var(--pd-accent)] text-white'
-                  : 'bg-white dark:bg-[#0C1424] border-[#D8E2EE] dark:border-[#1E2E4A] text-[#334155] dark:text-[#CBD5E1]'
+                  ? 'pd-glass-btn-primary text-white'
+                  : 'pd-glass text-slate-700 dark:text-[#CBD5E1] hover:border-[var(--pd-accent)]/50'
               }`}
             >
               {label}
@@ -307,7 +307,7 @@ export function HistoryView({
 
       {/* Grouped Call Cards with Circular Quick-Action Buttons */}
       {grouped.length === 0 ? (
-        <div className="bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] rounded-3xl p-12 text-center text-sm text-[#52647D] dark:text-[#94A3B8]">
+        <div className="pd-glass rounded-3xl p-12 text-center text-sm text-slate-600 dark:text-[#AAB7CC]">
           {t.history.noHistory}
         </div>
       ) : (
@@ -334,7 +334,7 @@ export function HistoryView({
                   return (
                     <article
                       key={rec.id}
-                      className="bg-white dark:bg-[#0C1424] border border-[#E2E8F0] dark:border-[#1E2E4A] rounded-[26px] p-4 space-y-3.5 shadow-xs relative"
+                      className="pd-glass rounded-[26px] p-4 space-y-3.5 relative"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-3.5 min-w-0">
@@ -437,7 +437,7 @@ export function HistoryView({
                           </button>
 
                           {menuOpen && (
-                            <div className="absolute right-0 top-10 z-20 w-44 rounded-2xl bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] shadow-xl p-1.5 text-xs font-medium space-y-0.5">
+                            <div className="pd-glass-strong pd-animate-in absolute right-0 top-10 z-20 w-44 rounded-2xl p-1.5 text-xs font-medium space-y-0.5">
                               {!matchedContact && (
                                 <button
                                   type="button"
@@ -479,7 +479,7 @@ export function HistoryView({
                       </div>
 
                       {/* 6 Circular Quick-Action Buttons */}
-                      <div className="grid grid-cols-6 gap-1 pt-2 border-t border-[#F1F5F9] dark:border-[#1E2E4A]">
+                      <div className="grid grid-cols-6 gap-1 pt-2.5 border-t border-slate-900/8 dark:border-white/10">
                         <button
                           type="button"
                           onClick={() => onPlaceCall(rec.phoneNumber, rec.accountId, matchedContact)}
@@ -612,12 +612,12 @@ export function HistoryView({
       {/* SIP Account Picker Sheet */}
       {pendingSipCall && (
         <div
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#060B14]/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Choose SIP account"
         >
-          <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#0C1424] border border-[#D8E2EE] dark:border-[#1E2E4A] p-5 space-y-3 shadow-2xl">
+          <div className="pd-glass-strong pd-animate-in w-full max-w-sm rounded-3xl p-5 space-y-3">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-[#0B1526] dark:text-[#F1F5F9]">

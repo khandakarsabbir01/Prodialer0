@@ -479,11 +479,21 @@ public class ProDialerSipEngine {
 
     public boolean answerIncomingCall() {
         ActiveSipCall call = activeCall;
-        if (call == null || !"ringing".equals(call.phase)) return false;
+        if (call == null) return false;
+        synchronized (call) {
+            if (!"ringing".equals(call.phase) || call.answerInFlight || call.userAnswered || call.rejectInFlight) {
+                return false;
+            }
+            call.answerInFlight = true;
+            call.userAnswered = true;
+        }
         stopIncomingRingtone();
         releaseIncomingWakeLock();
         executor.execute(() -> {
             try {
+                if (activeCall != call || call.rejectInFlight || !"ringing".equals(call.phase)) {
+                    return;
+                }
                 if (call.toTag == null || call.toTag.isEmpty()) {
                     call.toTag = randomHex(8);
                 }
@@ -491,13 +501,20 @@ public class ProDialerSipEngine {
                     discoverStunForCall(call);
                 }
                 evaluateNatAndAlg(call);
-                call.session.send200OkForInvite(call);
-                call.phase = "active";
-                call.startedAt = System.currentTimeMillis();
+                synchronized (call) {
+                    if (activeCall != call || call.rejectInFlight || !"ringing".equals(call.phase)) {
+                        return;
+                    }
+                    call.session.send200OkForInvite(call);
+                    call.phase = "active";
+                    call.startedAt = System.currentTimeMillis();
+                    call.answerInFlight = false;
+                }
                 startMedia(call);
                 postCallNotification(call);
                 emitCallSnapshot(call, null);
             } catch (Exception e) {
+                call.answerInFlight = false;
                 cleanupCall(call, "Failed to answer: " + e.getMessage());
             }
         });
@@ -507,6 +524,10 @@ public class ProDialerSipEngine {
     public boolean rejectIncomingCall() {
         ActiveSipCall call = activeCall;
         if (call == null) return false;
+        synchronized (call) {
+            if (call.rejectInFlight) return false;
+            call.rejectInFlight = true;
+        }
         stopIncomingRingtone();
         stopOutgoingRingback();
         releaseIncomingWakeLock();
@@ -1741,6 +1762,9 @@ public class ProDialerSipEngine {
         volatile boolean reInviteAuthRetried = false;
         volatile boolean reInviteInFlight = false;
         volatile boolean ackSent = false;
+        volatile boolean userAnswered = false;
+        volatile boolean answerInFlight = false;
+        volatile boolean rejectInFlight = false;
 
         volatile String phase = "connecting";
         volatile long ringStartedAt = System.currentTimeMillis();
@@ -2184,6 +2208,15 @@ public class ProDialerSipEngine {
         }
 
         void send200OkForInvite(ActiveSipCall call, String dirAttr) throws IOException {
+            // Protocol-level hard lock: NEVER send 200 OK for an incoming INVITE
+            // until the user explicitly taps the Answer button.
+            if ("incoming".equals(call.direction) && !call.userAnswered && !"active".equals(call.phase)) {
+                Log.w(TAG, "Blocked premature 200 OK for incoming call " + call.callId + " (phase=" + call.phase + ")");
+                return;
+            }
+            if (call.rejectInFlight) {
+                return;
+            }
             String transport = "TCP".equals(config.transport) ? "TCP" : "UDP";
             String contact = "<sip:" + config.username + "@" + getLocalIp() + ":" + getContactPort()
                 + ";transport=" + transport.toLowerCase(Locale.US) + ">";
@@ -2562,7 +2595,7 @@ public class ProDialerSipEngine {
                     sendSimpleResponse(headers, viaLines, method, 200, "OK");
                 } else if ("INVITE".equals(method)) {
                     ActiveSipCall existing = activeCall;
-                    // In-dialog re-INVITE (Hold/Resume, codec renegotiation, session refresh)
+                    // Duplicate / retransmitted INVITE or genuine in-dialog re-INVITE
                     if (existing != null && callId != null && existing.callId.equals(callId)) {
                         int invCSeq = existing.incomingCSeq;
                         try {
@@ -2572,11 +2605,36 @@ public class ProDialerSipEngine {
                         }
                         existing.incomingVia = headers.get("via");
                         existing.incomingViaLines = new ArrayList<>(viaLines);
+                        String newContact = extractUriFromHeader(headers.get("contact"));
+                        if (newContact != null && !newContact.isEmpty()) existing.contactTarget = newContact;
+
+                        // CRITICAL: While an incoming call is still RINGING (before user taps Answer),
+                        // a retransmitted INVITE must ONLY re-send 180 Ringing (RFC 3261 §17.2.1).
+                        // NEVER send 200 OK or start RTP media here!
+                        if ("incoming".equals(existing.direction) && !existing.userAnswered) {
+                            if ("ringing".equals(existing.phase) && !existing.rejectInFlight) {
+                                if (body != null && !body.trim().isEmpty()) {
+                                    applyRemoteSdp(existing, body);
+                                }
+                                sendSimpleResponseForInvite(existing, 180, "Ringing");
+                            }
+                            return;
+                        }
+
+                        if (!"active".equals(existing.phase) || existing.rejectInFlight) {
+                            return;
+                        }
+
+                        // Genuine in-dialog re-INVITE (higher CSeq) or retransmit of answered INVITE (same CSeq)
+                        boolean isNewReInvite = invCSeq > existing.incomingCSeq;
+                        boolean isAnsweredRetransmit = invCSeq == existing.incomingCSeq
+                            && (existing.userAnswered || "outgoing".equals(existing.direction));
+                        if (!isNewReInvite && !isAnsweredRetransmit) {
+                            return;
+                        }
                         existing.incomingFrom = headers.get("from");
                         existing.incomingTo = headers.get("to");
                         existing.incomingCSeq = invCSeq;
-                        String newContact = extractUriFromHeader(headers.get("contact"));
-                        if (newContact != null && !newContact.isEmpty()) existing.contactTarget = newContact;
                         if (body != null && !body.trim().isEmpty()) {
                             applyRemoteSdp(existing, body);
                         }
@@ -2586,8 +2644,10 @@ public class ProDialerSipEngine {
                                 ? "sendonly"
                                 : ("inactive".equals(existing.remoteMediaDirection) ? "inactive" : (existing.hold ? "sendonly" : "sendrecv")));
                         send200OkForInvite(existing, answerDir);
-                        executor.execute(() -> startMedia(existing));
-                        emitCallSnapshot(existing, null);
+                        if (isNewReInvite) {
+                            executor.execute(() -> startMedia(existing));
+                            emitCallSnapshot(existing, null);
+                        }
                         return;
                     }
 
@@ -2660,7 +2720,8 @@ public class ProDialerSipEngine {
                     }
                 } else if ("ACK".equals(method)) {
                     ActiveSipCall call = activeCall;
-                    if (call != null && call.callId.equals(callId) && "active".equals(call.phase)) {
+                    if (call != null && call.callId.equals(callId) && "active".equals(call.phase)
+                        && (call.userAnswered || "outgoing".equals(call.direction))) {
                         if (body != null && !body.trim().isEmpty()) {
                             applyRemoteSdp(call, body);
                         }
