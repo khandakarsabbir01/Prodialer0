@@ -39,10 +39,38 @@ jobs:
           java-version: '21'
 
       - name: Cache Android debug keystore (keeps update signature consistent)
+        id: keystore_cache
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
           key: prodialer-debug-keystore-v1
+
+      - name: Ensure consistent signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.PRODIALER_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.PRODIALER_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.PRODIALER_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.android
+          if [ -n "${KEYSTORE_B64}" ]; then
+            echo "Restoring permanent signing keystore from GitHub Secret..."
+            echo "${KEYSTORE_B64}" | base64 -d > ~/.android/debug.keystore
+          elif [ ! -f ~/.android/debug.keystore ]; then
+            echo "::warning::debug.keystore cache miss — generating a new debug keystore. Set PRODIALER_KEYSTORE_BASE64 secret for a permanent update signature."
+            keytool -genkeypair -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass "${KEYSTORE_PASS:-android}" \
+              -alias "${KEY_ALIAS:-androiddebugkey}" \
+              -keypass "${KEYSTORE_PASS:-android}" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US" >/dev/null
+          fi
+          keytool -list -v \
+            -keystore ~/.android/debug.keystore \
+            -storepass "${KEYSTORE_PASS:-android}" \
+            -alias "${KEY_ALIAS:-androiddebugkey}" \
+            | grep -E "SHA256:" || true
 
       - name: Verify preinstalled Android SDK
         run: |

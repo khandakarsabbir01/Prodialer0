@@ -978,6 +978,20 @@ public class ProDialerUpdater {
             PackageInfo installed = pm.getPackageInfo(expectedPkg, flags);
             Set<String> installedCerts = extractCertFingerprints(installed);
             Set<String> archiveCerts = extractCertFingerprints(archive);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && archiveCerts.isEmpty()) {
+                PackageInfo archiveLegacy = pm.getPackageArchiveInfo(
+                    apkFile.getAbsolutePath(),
+                    PackageManager.GET_SIGNATURES
+                );
+                archiveCerts = extractCertFingerprints(archiveLegacy);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && installedCerts.isEmpty()) {
+                PackageInfo installedLegacy = pm.getPackageInfo(
+                    expectedPkg,
+                    PackageManager.GET_SIGNATURES
+                );
+                installedCerts = extractCertFingerprints(installedLegacy);
+            }
             if (!installedCerts.isEmpty() && !archiveCerts.isEmpty()) {
                 boolean match = false;
                 for (String c : archiveCerts) {
@@ -987,7 +1001,14 @@ public class ProDialerUpdater {
                     }
                 }
                 if (!match) {
-                    return "Signing certificate mismatch. Update rejected to protect your app data.";
+                    String instShort = installedCerts.iterator().next();
+                    String archShort = archiveCerts.iterator().next();
+                    instShort = instShort.length() > 8 ? instShort.substring(0, 8) : instShort;
+                    archShort = archShort.length() > 8 ? archShort.substring(0, 8) : archShort;
+                    return "Signing certificate mismatch (installed: " + instShort
+                        + "… vs update: " + archShort
+                        + "…). This update was built with a different keystore and Android cannot install it over the current app. "
+                        + "Back up your data, uninstall the old build once, and install the new build from GitHub Releases so future updates match.";
                 }
             }
             return null;
