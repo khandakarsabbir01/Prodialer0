@@ -1856,6 +1856,7 @@ export default function App() {
             contacts={contacts}
             simAccounts={simAccounts}
             sipAccounts={sipAccounts}
+            defaultSimId={settings.defaultSimId}
             defaultSipId={settings.defaultSipId}
             onPlaceCall={handlePlaceCall}
             onOpenSms={handleOpenSms}

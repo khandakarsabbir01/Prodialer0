@@ -1,17 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
-  MessageCircle,
-  MessageSquare,
   MoreVertical,
-  Phone,
   PhoneIncoming,
   PhoneMissed,
   PhoneOff,
   PhoneOutgoing,
   RefreshCw,
   Search,
-  Send,
   Trash2,
   UserPlus,
   Wifi,
@@ -55,6 +51,7 @@ interface HistoryViewProps {
   contacts: Contact[];
   simAccounts: SimAccount[];
   sipAccounts: SipAccount[];
+  defaultSimId: 'sim-1' | 'sim-2' | 'ask';
   defaultSipId: string;
   onPlaceCall: (number: string, accountId: string, contact?: Contact) => void;
   onOpenSms: (number: string, contact?: Contact) => void;
@@ -71,7 +68,9 @@ export function HistoryView({
   lang,
   callHistory,
   contacts,
+  simAccounts,
   sipAccounts,
+  defaultSimId,
   defaultSipId,
   onPlaceCall,
   onOpenSms,
@@ -93,6 +92,11 @@ export function HistoryView({
   const [visibleCount, setVisibleCount] = useState(60);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
+  const enabledSims = useMemo(
+    () => simAccounts.filter((s) => s.enabled),
+    [simAccounts]
+  );
+
   const outgoingSips = useMemo(
     () => sipAccounts.filter((s) => s.enabled && s.callMode !== 'incoming_only'),
     [sipAccounts]
@@ -102,6 +106,18 @@ export function HistoryView({
     () => outgoingSips.filter((s) => s.status === 'registered'),
     [outgoingSips]
   );
+
+  const handleSimQuickCall = (phoneNumber: string, matchedContact?: Contact) => {
+    if (defaultSimId === 'ask' && enabledSims.length > 1) {
+      onPlaceCall(phoneNumber, 'ask', matchedContact);
+      return;
+    }
+    const targetSimId =
+      enabledSims.find((s) => s.id === defaultSimId)?.id ??
+      enabledSims[0]?.id ??
+      'sim-1';
+    onPlaceCall(phoneNumber, targetSimId, matchedContact);
+  };
 
   const handleSipQuickCall = (phoneNumber: string, matchedContact?: Contact) => {
     if (outgoingSips.length === 0) {
@@ -478,17 +494,19 @@ export function HistoryView({
                         </div>
                       </div>
 
-                      {/* 6 Circular Quick-Action Buttons */}
-                      <div className="grid grid-cols-6 gap-1 pt-2.5 border-t border-slate-900/8 dark:border-white/10">
+                      {/* 6 Modern Quick-Action Icon Badges */}
+                      <div className="grid grid-cols-6 gap-1.5 pt-3 border-t border-slate-900/8 dark:border-white/10">
                         <button
                           type="button"
-                          onClick={() => onPlaceCall(rec.phoneNumber, rec.accountId, matchedContact)}
-                          className="flex flex-col items-center gap-1.5"
+                          onClick={() => handleSimQuickCall(rec.phoneNumber, matchedContact)}
+                          className="group flex flex-col items-center gap-1.5 cursor-pointer"
                         >
-                          <span className="w-10 h-10 rounded-full bg-[#EFF6FF] dark:bg-[#112240] text-[#2563EB] dark:text-[#60A5FA] flex items-center justify-center">
-                            <Phone className="w-4 h-4" />
+                          <span className="w-11 h-11 rounded-[15px] bg-gradient-to-br from-[#3B82F6] to-[#1D4ED8] text-white shadow-[0_6px_16px_-6px_rgba(37,99,235,0.58)] ring-1 ring-white/25 flex items-center justify-center transition-transform duration-150 group-active:scale-95">
+                            <svg viewBox="0 0 24 24" className="w-[21px] h-[21px]" fill="currentColor" aria-hidden="true">
+                              <path d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.61 21 3 13.39 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2Z" />
+                            </svg>
                           </span>
-                          <span className="text-[10px] font-medium text-[#475569] dark:text-[#94A3B8]">
+                          <span className="text-[10px] font-semibold text-[#334155] dark:text-[#CBD5E1]">
                             Call
                           </span>
                         </button>
@@ -496,20 +514,31 @@ export function HistoryView({
                         <button
                           type="button"
                           onClick={() => handleSipQuickCall(rec.phoneNumber, matchedContact)}
-                          className="flex flex-col items-center gap-1.5"
+                          className="group flex flex-col items-center gap-1.5 cursor-pointer"
                         >
                           <span
-                            className={`w-10 h-10 rounded-full flex items-center justify-center ${
+                            className={`w-11 h-11 rounded-[15px] text-white ring-1 ring-white/25 flex items-center justify-center transition-transform duration-150 group-active:scale-95 ${
                               onlineOutgoingSips.length > 0
-                                ? 'bg-[#ECFDF5] dark:bg-[#0B291D] text-emerald-600 dark:text-emerald-400'
+                                ? 'bg-gradient-to-br from-[#10B981] to-[#047857] shadow-[0_6px_16px_-6px_rgba(16,185,129,0.58)]'
                                 : outgoingSips.length > 0
-                                ? 'bg-[#EFF6FF] dark:bg-[#112240] text-[#2563EB] dark:text-[#60A5FA]'
-                                : 'bg-[#F1F5F9] dark:bg-[#111D33] text-[#64748B] dark:text-[#94A3B8]'
+                                ? 'bg-gradient-to-br from-[#3B82F6] to-[#1D4ED8] shadow-[0_6px_16px_-6px_rgba(37,99,235,0.5)]'
+                                : 'bg-gradient-to-br from-slate-400 to-slate-600 shadow-[0_6px_14px_-6px_rgba(71,85,105,0.45)]'
                             }`}
                           >
-                            <Wifi className="w-4 h-4" />
+                            <svg viewBox="0 0 24 24" className="w-[21px] h-[21px]" fill="none" aria-hidden="true">
+                              <path
+                                d="M6.4 11.45a13.1 13.1 0 0 0 6.15 6.15l1.98-1.98a.95.95 0 0 1 .96-.23c1.05.35 2.18.54 3.35.54a.95.95 0 0 1 .95.95v3.12a.95.95 0 0 1-.95.95C10.17 20.95 3.05 13.83 3.05 5.16a.95.95 0 0 1 .95-.95h3.12a.95.95 0 0 1 .95.95c0 1.17.19 2.3.54 3.35a.95.95 0 0 1-.23.96L6.4 11.45Z"
+                                fill="currentColor"
+                              />
+                              <path
+                                d="M13.5 6.6a5.4 5.4 0 0 1 3.9 3.9M13.5 3.4a8.6 8.6 0 0 1 7.1 7.1"
+                                stroke="currentColor"
+                                strokeWidth="1.95"
+                                strokeLinecap="round"
+                              />
+                            </svg>
                           </span>
-                          <span className="text-[10px] font-medium text-[#475569] dark:text-[#94A3B8]">
+                          <span className="text-[10px] font-semibold text-[#334155] dark:text-[#CBD5E1]">
                             SIP
                           </span>
                         </button>
@@ -517,12 +546,20 @@ export function HistoryView({
                         <button
                           type="button"
                           onClick={() => onOpenSms(rec.phoneNumber, matchedContact)}
-                          className="flex flex-col items-center gap-1.5"
+                          className="group flex flex-col items-center gap-1.5 cursor-pointer"
                         >
-                          <span className="w-10 h-10 rounded-full bg-[#EEF2FF] dark:bg-[#172042] text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
-                            <MessageSquare className="w-4 h-4" />
+                          <span className="w-11 h-11 rounded-[15px] bg-gradient-to-br from-[#6366F1] to-[#4338CA] text-white shadow-[0_6px_16px_-6px_rgba(79,70,229,0.58)] ring-1 ring-white/25 flex items-center justify-center transition-transform duration-150 group-active:scale-95">
+                            <svg viewBox="0 0 24 24" className="w-[21px] h-[21px]" fill="none" aria-hidden="true">
+                              <path
+                                d="M4 6.5A3.5 3.5 0 0 1 7.5 3h9A3.5 3.5 0 0 1 20 6.5v7A3.5 3.5 0 0 1 16.5 17H9l-4.2 3.3a.6.6 0 0 1-.97-.47V6.5Z"
+                                fill="currentColor"
+                              />
+                              <circle cx="8.5" cy="10" r="1.25" fill="#4338CA" />
+                              <circle cx="12" cy="10" r="1.25" fill="#4338CA" />
+                              <circle cx="15.5" cy="10" r="1.25" fill="#4338CA" />
+                            </svg>
                           </span>
-                          <span className="text-[10px] font-medium text-[#475569] dark:text-[#94A3B8]">
+                          <span className="text-[10px] font-semibold text-[#334155] dark:text-[#CBD5E1]">
                             SMS
                           </span>
                         </button>
@@ -537,12 +574,14 @@ export function HistoryView({
                               void nativeOpenExternalApp(waUrl, 'com.whatsapp');
                             }
                           }}
-                          className="flex flex-col items-center gap-1.5"
+                          className="group flex flex-col items-center gap-1.5"
                         >
-                          <span className="w-10 h-10 rounded-full bg-[#ECFDF5] dark:bg-[#0B291D] text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                            <MessageCircle className="w-4 h-4" />
+                          <span className="w-11 h-11 rounded-[15px] bg-gradient-to-br from-[#25D366] to-[#128C7E] text-white shadow-[0_6px_16px_-6px_rgba(37,211,102,0.58)] ring-1 ring-white/25 flex items-center justify-center transition-transform duration-150 group-active:scale-95">
+                            <svg viewBox="0 0 24 24" className="w-[22px] h-[22px]" fill="currentColor" aria-hidden="true">
+                              <path d="M12.04 2a9.9 9.9 0 0 0-8.46 15.04L2.2 22l5.12-1.34A9.9 9.9 0 1 0 12.04 2Zm0 18.08a8.18 8.18 0 0 1-4.17-1.14l-.3-.18-3.04.8.81-2.96-.2-.31a8.18 8.18 0 1 1 6.9 3.79Zm4.49-6.13c-.25-.12-1.46-.72-1.69-.8-.22-.08-.39-.12-.55.12-.17.25-.64.8-.78.96-.15.17-.29.19-.54.06-.25-.12-1.04-.38-1.99-1.22-.74-.66-1.23-1.47-1.38-1.72-.14-.25-.02-.38.1-.5.11-.11.25-.29.37-.43.13-.15.17-.25.25-.41.08-.17.04-.31-.02-.43-.06-.13-.55-1.34-.76-1.83-.2-.48-.41-.41-.56-.42h-.47c-.17 0-.44.06-.66.31-.23.25-.87.85-.87 2.07s.89 2.4 1.02 2.57c.12.17 1.75 2.67 4.24 3.75.59.26 1.05.41 1.41.52.59.19 1.13.16 1.56.1.48-.07 1.46-.6 1.67-1.17.2-.58.2-1.08.14-1.18-.06-.1-.22-.16-.47-.29Z" />
+                            </svg>
                           </span>
-                          <span className="text-[10px] font-medium text-[#475569] dark:text-[#94A3B8]">
+                          <span className="text-[10px] font-semibold text-[#334155] dark:text-[#CBD5E1]">
                             WhatsApp
                           </span>
                         </a>
@@ -557,12 +596,15 @@ export function HistoryView({
                               void nativeOpenExternalApp(waUrl, 'com.whatsapp.w4b');
                             }
                           }}
-                          className="flex flex-col items-center gap-1.5"
+                          className="group flex flex-col items-center gap-1.5"
                         >
-                          <span className="w-10 h-10 rounded-full bg-[#F0FDFA] dark:bg-[#0C292A] text-teal-600 dark:text-teal-400 flex items-center justify-center">
-                            <MessageCircle className="w-4 h-4" />
+                          <span className="w-11 h-11 rounded-[15px] bg-gradient-to-br from-[#14B8A6] to-[#0F766E] text-white shadow-[0_6px_16px_-6px_rgba(15,118,110,0.58)] ring-1 ring-white/25 flex items-center justify-center transition-transform duration-150 group-active:scale-95">
+                            <svg viewBox="0 0 24 24" className="w-[22px] h-[22px]" fill="currentColor" aria-hidden="true">
+                              <path d="M12.04 2a9.9 9.9 0 0 0-8.46 15.04L2.2 22l5.12-1.34A9.9 9.9 0 1 0 12.04 2Zm0 18.08a8.18 8.18 0 0 1-4.17-1.14l-.3-.18-3.04.8.81-2.96-.2-.31a8.18 8.18 0 1 1 6.9 3.79Z" />
+                              <path d="M9.1 7.65h3.56c1.5 0 2.52.76 2.52 1.98 0 .82-.45 1.46-1.18 1.72v.04c.96.21 1.56.92 1.56 1.93 0 1.41-1.12 2.28-2.85 2.28H9.1V7.65Zm3.2 3.16c.66 0 1.07-.32 1.07-.86 0-.54-.4-.84-1.08-.84h-1.42v1.7h1.43Zm.18 3.31c.76 0 1.24-.34 1.24-.96 0-.6-.48-.94-1.26-.94h-1.59v1.9h1.61Z" />
+                            </svg>
                           </span>
-                          <span className="text-[10px] font-medium text-[#475569] dark:text-[#94A3B8]">
+                          <span className="text-[10px] font-semibold text-[#334155] dark:text-[#CBD5E1]">
                             Business
                           </span>
                         </a>
@@ -577,12 +619,14 @@ export function HistoryView({
                               void nativeOpenExternalApp(tgUrl, 'org.telegram.messenger');
                             }
                           }}
-                          className="flex flex-col items-center gap-1.5"
+                          className="group flex flex-col items-center gap-1.5"
                         >
-                          <span className="w-10 h-10 rounded-full bg-[#F0F9FF] dark:bg-[#0C2538] text-sky-600 dark:text-sky-400 flex items-center justify-center">
-                            <Send className="w-4 h-4" />
+                          <span className="w-11 h-11 rounded-[15px] bg-gradient-to-br from-[#38BDF8] to-[#0284C7] text-white shadow-[0_6px_16px_-6px_rgba(2,132,199,0.58)] ring-1 ring-white/25 flex items-center justify-center transition-transform duration-150 group-active:scale-95">
+                            <svg viewBox="0 0 24 24" className="w-[21px] h-[21px]" fill="currentColor" aria-hidden="true">
+                              <path d="M20.665 3.717 2.935 10.554c-1.21.486-1.203 1.161-.222 1.462l4.552 1.42 10.532-6.645c.498-.303.953-.14.579.192l-8.533 7.701h-.002l.002.001-.314 4.692c.46 0 .663-.211.921-.46l2.211-2.15 4.599 3.397c.848.467 1.457.227 1.668-.785l3.019-14.228c.309-1.239-.473-1.8-1.282-1.434Z" />
+                            </svg>
                           </span>
-                          <span className="text-[10px] font-medium text-[#475569] dark:text-[#94A3B8]">
+                          <span className="text-[10px] font-semibold text-[#334155] dark:text-[#CBD5E1]">
                             Telegram
                           </span>
                         </a>

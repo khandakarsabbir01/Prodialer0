@@ -28,7 +28,7 @@
   --pd-glass-key-bg: rgba(255, 255, 255, 0.72);
   --pd-glass-key-active: rgba(219, 234, 254, 0.92);
   --pd-glass-input-bg: rgba(255, 255, 255, 0.62);
-  --pd-glass-nav-bg: rgba(255, 255, 255, 0.76);
+  --pd-glass-nav-bg: rgba(255, 255, 255, 0.90);
 }
 
 .dark {
@@ -45,7 +45,7 @@
   --pd-glass-key-bg: rgba(255, 255, 255, 0.065);
   --pd-glass-key-active: rgba(59, 130, 246, 0.24);
   --pd-glass-input-bg: rgba(11, 18, 32, 0.52);
-  --pd-glass-nav-bg: rgba(11, 18, 32, 0.76);
+  --pd-glass-nav-bg: rgba(11, 18, 32, 0.88);
 }
 
 :root[data-accent="ocean"] {
@@ -197,8 +197,8 @@
 .pd-glass-nav {
   background: var(--pd-glass-nav-bg);
   border-color: var(--pd-glass-border-subtle);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
 }
 
 .dark .pd-glass-nav {
